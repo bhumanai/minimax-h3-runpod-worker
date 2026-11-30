@@ -122,14 +122,12 @@ def fetch_profile_assets(pod, profiles):
         assets.update(recipe.profile_assets(p))
     if not assets:
         return
-    lines = []
-    for name, (url, folder) in assets.items():
-        d = f'/runpod-volume/models/{folder}'
-        lines.append(f'mkdir -p {d}; [ -s {d}/{name} ] || (curl -sSfL --retry 5 -o {d}/{name}.part "{url}" && mv {d}/{name}.part {d}/{name})')
-    script = ' && '.join(f'( {l} )' for l in lines) + ' && echo ASSETS_READY'
+    lines = [f'python3 /root/swapsys/swap/pod/fetch.py "{url}" /runpod-volume/models/{folder}/{name}'
+             for name, (url, folder) in assets.items()]
+    script = ' && '.join(lines) + ' && echo ASSETS_READY || echo FETCH_FAILED'
     pod.ssh(f"(nohup bash -c '{script}' > /root/assets.log 2>&1 < /dev/null &)")
     print('fetching profile models:', ', '.join(assets))
-    wait_for(pod, 'tail -2 /root/assets.log', 'ASSETS_READY', fail_markers=('curl:',), timeout=2400)
+    wait_for(pod, 'tail -2 /root/assets.log', 'ASSETS_READY', fail_markers=('FETCH_FAILED',), timeout=2400)
 
 
 def run_case(pod, c, packs, packs_dir, uploaded, rec, out):
