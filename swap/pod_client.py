@@ -1,0 +1,181 @@
+"""One short-lived RunPod GPU pod with a hard budget: a detached watchdog deletes it when the estimated
+cost reaches the cap, even if the caller crashes. Uses the GraphQL API (rest.runpod.io no longer resolves)."""
+from __future__ import annotations
+
+import base64, json, pathlib, subprocess, sys, time, tomllib, urllib.request
+
+from . import recipe
+
+# Blackwell only: the H3 text encoder is NVFP4. Cheapest first.
+GPUS = ('NVIDIA RTX PRO 6000 Blackwell Server Edition', 'NVIDIA RTX PRO 6000 Blackwell Workstation Edition', 'NVIDIA B200')
+SSH_KEY = pathlib.Path.home() / '.ssh/id_ed25519'
+
+# Starts sshd, downloads the H3 weights (base image script), pins ComfyUI, fetches the pinned LoRAs, starts ComfyUI.
+STARTUP = r'''
+mkdir -p /run/sshd /root/.ssh; chmod 700 /root/.ssh
+printf "%s\n" "$PUBLIC_KEY" > /root/.ssh/authorized_keys; chmod 600 /root/.ssh/authorized_keys
+ssh-keygen -A; /usr/sbin/sshd -e
+( python -u /download_models.py > /models.log 2>&1 && echo MODELS_READY >> /models.log
+  cd /comfyui && git fetch -q --depth 1 https://github.com/Comfy-Org/ComfyUI.git __COMMIT__ && git checkout -q --detach FETCH_HEAD \
+    && (uv pip install --python /opt/venv/bin/python -q -r requirements.txt || /opt/venv/bin/python -m pip install -q -r requirements.txt) \
+    && echo COMFY_PINNED >> /models.log
+  mkdir -p /runpod-volume/models/loras && cd /runpod-volume/models/loras
+  __LORAS__
+  echo LORAS_READY >> /models.log
+  cd /comfyui && python main.py --listen 127.0.0.1 --port 8188 --extra-model-paths-config /comfyui/extra_model_paths.yaml > /comfy.log 2>&1 ) &
+sleep infinity
+'''
+
+
+def _key():
+    return tomllib.loads((pathlib.Path.home() / '.runpod/config.toml').read_text())['apikey']
+
+
+def gql(query, variables=None):
+    req = urllib.request.Request('https://api.runpod.io/graphql?api_key=' + _key(),
+                                 data=json.dumps({'query': query, 'variables': variables or {}}).encode(),
+                                 headers={'Content-Type': 'application/json', 'User-Agent': 'bhuman-swap'})
+    with urllib.request.urlopen(req, timeout=60) as r:
+        d = json.loads(r.read())
+    if d.get('errors'):
+        raise RuntimeError(json.dumps(d['errors'])[:600])
+    return d['data']
+
+
+def startup_script() -> str:
+    loras = '\n  '.join(
+        f'[ -s {name} ] || python3 -c "import urllib.request,os;urllib.request.urlretrieve(\'{url}\',\'{name}.part\');os.replace(\'{name}.part\',\'{name}\')"'
+        for name, url in recipe.LORA_URLS.items())
+    return STARTUP.replace('__COMMIT__', recipe.COMFYUI_COMMIT).replace('__LORAS__', loras)
+
+
+class Pod:
+    def __init__(self, state_dir: pathlib.Path):
+        self.dir = pathlib.Path(state_dir); self.dir.mkdir(parents=True, exist_ok=True)
+
+    @property
+    def rec(self):
+        return json.loads((self.dir / 'pod.json').read_text())
+
+    def create(self, name: str, budget_usd: float):
+        if (self.dir / 'pod.json').exists() and not (self.dir / 'cleanup.json').exists():
+            raise RuntimeError('a pod is already recorded here; delete it first')
+        for f in ('pod.json', 'cleanup.json', 'connection.json', 'known_hosts'):
+            (self.dir / f).unlink(missing_ok=True)
+        args = 'bash -c "echo ' + base64.b64encode(startup_script().encode()).decode() + ' | base64 -d | bash"'
+        inp = {'cloudType': 'SECURE', 'gpuCount': 1, 'gpuTypeId': GPUS[0], 'name': name, 'imageName': recipe.BASE_IMAGE,
+               'dockerArgs': args, 'containerDiskInGb': 160, 'volumeInGb': 0, 'ports': '22/tcp', 'supportPublicIp': True,
+               'minMemoryInGb': 64, 'minVcpuCount': 8,
+               'env': [{'key': 'PUBLIC_KEY', 'value': SSH_KEY.with_suffix('.pub').read_text().strip()},
+                       {'key': 'MINIMAX_H3_LICENSE_ACCEPTED', 'value': '1'}]}
+        d, errors = None, []
+        for gpu in GPUS:
+            try:
+                d = gql('mutation($input: PodFindAndDeployOnDemandInput) { podFindAndDeployOnDemand(input: $input) '
+                        '{ id costPerHr machine { gpuDisplayName location } } }', {'input': {**inp, 'gpuTypeId': gpu}})['podFindAndDeployOnDemand']
+                if d:
+                    break
+            except RuntimeError as e:
+                errors.append(f'{gpu}: {e}'[:200])
+        if not d:
+            raise RuntimeError('no Blackwell GPU available: ' + ' | '.join(errors))
+        if float(d['costPerHr']) * 0.5 > budget_usd:
+            raise RuntimeError(f"GPU costs ${d['costPerHr']}/h, too much for a ${budget_usd} budget")
+        rec = {'id': d['id'], 'costPerHr': float(d['costPerHr']), 'created': time.time(), 'machine': d.get('machine'),
+               'budget_usd': budget_usd}
+        rec['deadline'] = rec['created'] + (budget_usd - 0.2) / rec['costPerHr'] * 3600
+        (self.dir / 'pod.json').write_text(json.dumps(rec, indent=2))
+        log = (self.dir / 'watch.log').open('a')
+        subprocess.Popen([sys.executable, '-m', 'swap.pod_client', 'watch', str(self.dir)], stdout=log, stderr=log,
+                         start_new_session=True, cwd=pathlib.Path(__file__).resolve().parents[1])
+        return rec
+
+    def spent(self):
+        return round((time.time() - self.rec['created']) * self.rec['costPerHr'] / 3600, 2)
+
+    def status(self):
+        d = gql('query($id: String!) { pod(input: {podId: $id}) { id desiredStatus runtime { uptimeInSeconds '
+                'ports { ip isIpPublic privatePort publicPort } } } }', {'id': self.rec['id']})['pod']
+        if not d:
+            return {'gone': True}
+        ports = (d.get('runtime') or {}).get('ports') or []
+        ssh = [p for p in ports if p['privatePort'] == 22 and p['isIpPublic']]
+        if ssh:
+            (self.dir / 'connection.json').write_text(json.dumps({'host': ssh[0]['ip'], 'port': ssh[0]['publicPort']}))
+        return {'status': d['desiredStatus'], 'uptime': (d.get('runtime') or {}).get('uptimeInSeconds'),
+                'ssh': bool(ssh), 'spent_usd': self.spent()}
+
+    def wait_ssh(self, timeout=1500):
+        t0 = time.time()
+        while time.time() - t0 < timeout:
+            if self.status().get('ssh') and self.ssh('true', check=False, quiet=True) == 0:
+                return True
+            time.sleep(20)
+        return False
+
+    def delete(self):
+        pid = self.rec['id']
+        for _ in range(12):
+            try:
+                gql('mutation($id: String!) { podTerminate(input: {podId: $id}) }', {'id': pid})
+            except Exception:
+                pass
+            try:
+                if not gql('query($id: String!) { pod(input: {podId: $id}) { id } }', {'id': pid})['pod']:
+                    rec = {'pod_id': pid, 'deleted': True, 'estimated_usd': self.spent()}
+                    (self.dir / 'cleanup.json').write_text(json.dumps(rec))
+                    return rec
+            except Exception:
+                pass
+            time.sleep(5)
+        raise RuntimeError('pod deletion not confirmed; run delete again')
+
+    def _ssh_base(self, scp=False):
+        c = json.loads((self.dir / 'connection.json').read_text())
+        return (['scp' if scp else 'ssh', '-i', str(SSH_KEY), '-o', 'IdentitiesOnly=yes', '-o', 'StrictHostKeyChecking=accept-new',
+                 '-o', 'UserKnownHostsFile=' + str(self.dir / 'known_hosts'), '-o', 'ConnectTimeout=15',
+                 '-o', 'ServerAliveInterval=30', '-o', 'LogLevel=ERROR', '-P' if scp else '-p', str(c['port'])]
+                + ([] if scp else ['root@' + c['host']]), c['host'])
+
+    def ssh(self, cmd, check=True, quiet=False, capture=False):
+        base, _ = self._ssh_base()
+        for attempt in range(3):
+            r = subprocess.run(base + [cmd], capture_output=capture or quiet, text=True)
+            if r.returncode != 255:
+                break
+            time.sleep(5)
+        if check and r.returncode != 0:
+            raise RuntimeError(f'ssh failed ({r.returncode}): {cmd[:120]}')
+        return r.stdout if capture else r.returncode
+
+    def _scp(self, args, tries=4):
+        """Copies retry on connection drops (exit 255); a missing remote file fails at once."""
+        base, _ = self._ssh_base(scp=True)
+        for attempt in range(tries):
+            r = subprocess.run(base + args, capture_output=True, text=True)
+            if r.returncode == 0:
+                return
+            if r.returncode != 255 or attempt == tries - 1:
+                raise subprocess.CalledProcessError(r.returncode, args, r.stdout, r.stderr)
+            time.sleep(5 * (attempt + 1))
+
+    def put(self, local, remote):
+        _, host = self._ssh_base(scp=True)
+        self._scp(['-r', str(local), f'root@{host}:{remote}'])
+
+    def get(self, remote, local):
+        _, host = self._ssh_base(scp=True)
+        self._scp(['-r', f'root@{host}:{remote}', str(local)])
+
+
+if __name__ == '__main__' and sys.argv[1] == 'watch':
+    pod = Pod(pathlib.Path(sys.argv[2]))
+    while time.time() < pod.rec['deadline']:
+        if (pod.dir / 'cleanup.json').exists():
+            sys.exit(0)
+        time.sleep(15)
+    while not (pod.dir / 'cleanup.json').exists():
+        try:
+            print(json.dumps(pod.delete()), flush=True)
+        except Exception as e:
+            print(type(e).__name__, str(e)[:200], flush=True); time.sleep(15)

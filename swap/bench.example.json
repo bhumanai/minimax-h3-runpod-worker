@@ -1,0 +1,18 @@
+{
+  "name": "swap-bench-v0",
+  "packs": "/path/to/file",
+  "identities": {
+    "don":  {"video": "/path/to/file", "skip_seconds": 11.5, "voice_id": "9nhGDt2I2IgktVP9E5H8"},
+    "maya": {"video": "/path/to/file", "voice_id": "Awx8TeMHHpDzbm42nIB6"}
+  },
+  "cases": [
+    {"case": "office-reel-don", "source": "/path/to/file", "start": 0, "identity": "don",
+     "speech_text": "I didn't film or edit a single second of this video. BHuman did. Here's how."},
+    {"case": "office-reel-maya", "source": "/path/to/file", "start": 0, "identity": "maya",
+     "speech_text": "Hey! I didn't film a single second of this video. BHuman did. Here's how."},
+    {"case": "art-walk-maya", "source": "/path/to/file", "start": 0, "identity": "maya",
+     "speech": "/path/to/file"},
+    {"case": "kitchen-selfie-don", "source": "/path/to/file", "start": 1.0, "identity": "don",
+     "speech_text": "Most people think you need a studio for videos like this. You really don't."}
+  ]
+}

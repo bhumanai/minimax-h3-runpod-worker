@@ -1,0 +1,139 @@
+import unittest
+
+from swap import gates, recipe, windows
+from swap.prompt import build_prompt
+from swap.pod_client import startup_script
+
+
+class WindowPlanTest(unittest.TestCase):
+    def test_grid(self):
+        self.assertEqual([windows.grid_up(n) for n in (1, 5, 6, 22, 23, 107, 124)], [5, 5, 22, 22, 39, 107, 124])
+
+    def test_long_shot_splits_with_overlap_and_short_tail_is_padded(self):
+        plan = windows.plan([(0, 243)], [True])
+        self.assertEqual([(w.start, w.end, w.length) for w in plan], [(0, 124, 124), (119, 243, 124)])
+        plan = windows.plan([(0, 130)], [True])      # the tail window starts earlier instead of rendering 11 frames
+        self.assertEqual([(w.start, w.end, w.length, w.padding) for w in plan], [(0, 124, 124, 0), (6, 130, 124, 0)])
+        plan = windows.plan([(0, 60)], [True])       # a short shot is one padded window
+        self.assertEqual([(w.start, w.end, w.length, w.padding) for w in plan], [(0, 60, 73, 13)])
+        for w in plan:
+            self.assertLessEqual(w.length, recipe.MAX_WINDOW)
+            self.assertEqual(w.length % 17, 5)
+
+    def test_shots_without_the_subject_pass_through_and_windows_never_cross_cuts(self):
+        plan = windows.plan([(0, 50), (50, 80), (80, 200)], [True, False, True])
+        self.assertIsInstance(plan[1], windows.Passthrough)
+        self.assertTrue(all(w.start >= 80 for w in plan[2:]))
+        with self.assertRaises(ValueError):
+            windows.plan([(0, 50), (60, 80)], [True, True])
+
+
+class RecipeTest(unittest.TestCase):
+    def prompt(self, n=1, speech=True):
+        return build_prompt(description='man with a beard', n_identity_refs=n, new_speech=speech, blurred_mouth=True)
+
+    def test_work_size_keeps_aspect_on_the_32_grid(self):
+        self.assertEqual(recipe.work_size(1080, 1920), (704, 1280))   # 720 is off the grid: H3 crashed on 720x1280
+        self.assertEqual(recipe.work_size(1920, 1080), (1280, 704))
+        w, h = recipe.work_size(1000, 1000)
+        self.assertEqual((w % 32, h % 32), (0, 0))
+
+    def test_samples_from_an_empty_latent_with_the_guide_anchored(self):
+        g = recipe.build_graph(prompt=self.prompt(3), refs=['a.png', 'b.png', 'c.png'], guide='g.mp4', speech='s.wav',
+                               width=704, height=1280, length=107, seed=1)
+        self.assertEqual(g['14']['inputs']['latent_image'], ['33', 0])     # not the reference node's latent
+        self.assertEqual(g['20']['inputs']['latent'], ['33', 0])
+        self.assertEqual(g['20']['inputs']['image'], ['3', 0])
+        self.assertEqual(g['20']['inputs']['audio'], ['19', 0])            # new speech drives the mouth
+        self.assertEqual(g['9']['inputs']['ref_images.ref_image_2'], ['42', 0])
+        self.assertEqual(g['13']['inputs']['steps'], recipe.STEPS)
+
+    def test_without_speech_the_original_audio_is_kept(self):
+        g = recipe.build_graph(prompt=self.prompt(speech=False), refs=['a.png'], guide='g.mp4', speech=None,
+                               width=704, height=1280, length=22, seed=1)
+        self.assertEqual(g['17']['inputs']['audio'], ['3', 1])
+        self.assertNotIn('19', g)
+
+    def test_invalid_inputs_are_refused_before_any_gpu_work(self):
+        ok = dict(prompt=self.prompt(), refs=['a.png'], guide='g.mp4', speech='s.wav', width=704, height=1280, length=107, seed=1)
+        for bad in ({'length': 100}, {'width': 720}, {'refs': []}, {'prompt': 'no tags'}):
+            with self.assertRaises(ValueError):
+                recipe.build_graph(**{**ok, **bad})
+
+    def test_realism_profile_swaps_model_and_chains_add_ons_before_the_swap(self):
+        g = recipe.build_graph(prompt=self.prompt(), refs=['a.png'], guide='g.mp4', speech='s.wav', width=704, height=1280,
+                               length=107, seed=1, profile='realism')
+        self.assertEqual(g['6']['inputs']['unet_name'], recipe.SINGULARITY_UNET)
+        chain, node = [], g['31']['inputs']['model']
+        while node[0] != '6':
+            chain.append(g[node[0]]['inputs']['lora_name']); node = g[node[0]]['inputs']['model']
+        self.assertEqual(chain[::-1], [recipe.EMA_LORA, recipe.PEOPLE_LORA])
+        base = recipe.build_graph(prompt=self.prompt(), refs=['a.png'], guide='g.mp4', speech='s.wav', width=704, height=1280,
+                                  length=107, seed=1)
+        self.assertEqual(base['31']['inputs']['model'], ['30', 0])
+        self.assertEqual(base['30']['inputs']['lora_name'], recipe.TURBO_LORA)
+        self.assertEqual(set(recipe.profile_assets('realism')), {recipe.SINGULARITY_UNET, recipe.EMA_LORA, recipe.PEOPLE_LORA})
+        self.assertEqual(recipe.profile_assets('base'), {})
+        self.assertIn('summary: r34l1sm,', build_prompt(description='x', n_identity_refs=1, trigger='r34l1sm'))
+
+    def test_pod_startup_pins_comfyui_and_loras(self):
+        s = startup_script()
+        self.assertIn(recipe.COMFYUI_COMMIT, s)
+        for url in recipe.LORA_URLS.values():
+            self.assertIn(url, s)
+
+
+class PromptTest(unittest.TestCase):
+    def test_tags_and_cleanup_marks(self):
+        p = build_prompt(description='woman in her 30s', n_identity_refs=3, continuity_ref=True, new_speech=True,
+                         erased_overlays=True, blurred_mouth=True, blurred_skin=True)
+        for tag in ('<Picture 1>', '<Picture 2>', '<Picture 3>', '<Picture 4>', '<Audio 1>'):
+            self.assertIn(tag, p)
+        self.assertIn('no tattoos', p)
+        self.assertIn('never reproduce them', p)
+        self.assertNotIn('<Audio 1>', build_prompt(description='x', n_identity_refs=1))
+
+
+class GatesTest(unittest.TestCase):
+    def test_passes_a_clean_swap(self):
+        th = gates.thresholds_for(0.70)
+        s = gates.WindowScore([0.6] * 20, [0.05] * 20, sample_step=2)
+        self.assertTrue(gates.judge_window(s, th), s.reasons)
+
+    def test_catches_snapping_back_to_the_original(self):
+        th = gates.thresholds_for(0.70)
+        t = [0.6] * 3 + [0.1] * 8 + [0.6] * 9
+        o = [0.05] * 3 + [0.7] * 8 + [0.05] * 9
+        s = gates.WindowScore(t, o, sample_step=2)
+        self.assertEqual(s.longest_snapback(), 16)
+        self.assertFalse(gates.judge_window(s, th))
+        self.assertTrue(any('snapped back' in r for r in s.reasons))
+
+    def test_catches_the_reference_scene_leaking_in(self):
+        th = gates.thresholds_for(0.70)
+        s = gates.WindowScore([0.7] * 20, [0.05] * 20, sample_step=2, background=[80.0] * 8 + [12.0] * 12)
+        self.assertEqual(s.longest_scene_change(), 16)
+        self.assertFalse(gates.judge_window(s, th))
+        self.assertTrue(any('background replaced' in r for r in s.reasons))
+        ok = gates.WindowScore([0.7] * 20, [0.05] * 20, sample_step=2, background=[15.0] * 20)
+        self.assertTrue(gates.judge_window(ok, th), ok.reasons)
+
+    def test_catches_weak_likeness_and_missing_faces(self):
+        th = gates.thresholds_for(0.70)
+        s = gates.WindowScore([0.2] * 10 + [None] * 10, [0.05] * 10 + [None] * 10)
+        self.assertFalse(gates.judge_window(s, th))
+        self.assertEqual(len(s.reasons), 2)
+
+    def test_likeness_bar_scales_with_the_identity_and_has_a_floor(self):
+        self.assertAlmostEqual(gates.thresholds_for(0.75).likeness, 0.45)
+        self.assertEqual(gates.thresholds_for(0.40).likeness, gates.MIN_LIKENESS)
+
+    def test_ladder_tries_a_new_seed_before_a_stronger_swap(self):
+        self.assertEqual(gates.LADDER[0].swap_strength, 1.0)
+        self.assertNotEqual(gates.LADDER[1].seed_offset, gates.LADDER[0].seed_offset)
+        self.assertGreater(gates.LADDER[-1].swap_strength, 1.0)
+        self.assertEqual(gates.judge_lipsync(4.0, gates.thresholds_for(0.7)), ['lip sync 4.0 < 5.0'])
+
+
+if __name__ == '__main__':
+    unittest.main()

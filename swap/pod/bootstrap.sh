@@ -1,0 +1,43 @@
+#!/bin/bash
+# Pod-side tools for the swap pipeline: LatentSync (lip pass + SyncNet scoring), insightface (face prints),
+# EasyOCR (on-screen text), RVM (person cutout). Idempotent; prints SWAP_READY when everything works.
+set -euo pipefail
+trap 'echo BOOTSTRAP_FAILED at line $LINENO' ERR
+LS_COMMIT=$1; LS_WEIGHTS_REPO=$2; LS_WEIGHTS_REV=$3; EASYOCR_VERSION=$4; RVM_COMMIT=$5
+
+if ! command -v c++ >/dev/null; then
+  # The default Ubuntu mirrors are unreachable over port 80 on some hosts; use an HTTPS mirror.
+  cat > /etc/apt/sources.list.d/kernel.sources <<'X'
+Types: deb
+URIs: https://mirrors.edge.kernel.org/ubuntu
+Suites: noble noble-updates
+Components: main universe
+Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
+X
+  mv /etc/apt/sources.list.d/ubuntu.sources /root/ubuntu.sources.bak 2>/dev/null || true
+  rm -f /etc/apt/sources.list.d/cuda*.list
+  apt-get update -qq || true
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++ > /root/gpp.log 2>&1
+fi
+
+if [ ! -d /root/LatentSync ]; then
+  git clone -q https://github.com/bytedance/LatentSync.git /root/LatentSync
+fi
+cd /root/LatentSync && git checkout -q "$LS_COMMIT"
+if [ ! -x /opt/ls/bin/python ]; then
+  uv venv -q /opt/ls --python 3.10
+  uv pip install -q --python /opt/ls/bin/python torch torchvision torchaudio --index-url https://download.pytorch.org/whl/cu128
+  grep -v -i -E '^(torch|torchvision|torchaudio|xformers|--extra-index-url)' requirements.txt > /root/ls-req.txt
+  uv pip install -q --python /opt/ls/bin/python -r /root/ls-req.txt huggingface_hub "easyocr==$EASYOCR_VERSION"
+fi
+/opt/ls/bin/python - <<PY
+from huggingface_hub import snapshot_download
+snapshot_download('$LS_WEIGHTS_REPO', revision='$LS_WEIGHTS_REV', local_dir='/root/LatentSync/checkpoints')
+import torch, cv2
+torch.hub.load('PeterL1n/RobustVideoMatting:$RVM_COMMIT', 'mobilenetv3', trust_repo=True)
+import easyocr; easyocr.Reader(['en'], gpu=True, verbose=False)
+from insightface.app import FaceAnalysis
+FaceAnalysis(name='buffalo_l', providers=['CUDAExecutionProvider', 'CPUExecutionProvider']).prepare(ctx_id=0, det_size=(640, 640))
+print('cuda', torch.cuda.is_available(), torch.cuda.get_device_name(0))
+PY
+echo SWAP_READY
