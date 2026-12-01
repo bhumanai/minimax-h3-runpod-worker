@@ -97,16 +97,21 @@ def bench(spec_path, out_dir, budget):
     pod = Pod(out / 'pod')
     rec = None
     left = budget
-    for attempt in range(3):            # a pod stuck pulling its image is replaced (twice at most), within what is left of the budget
-        rec = create_when_available(pod, spec.get('name', 'swap-bench'), left)
-        print(f"pod {rec['id']} ({rec['machine']}) at ${rec['costPerHr']}/h, budget ${left:.2f}")
-        if pod.wait_ssh(timeout=600):   # healthy pods answer in about 5 minutes
-            break
-        gone = pod.delete()
-        left = round(left - gone['estimated_usd'], 2)
-        print('pod not reachable after 10 min, replacing it:', gone, f'(${left:.2f} of the budget left)')
-    else:
-        raise RuntimeError('no reachable pod after three tries')
+    try:
+        for attempt in range(3):        # a pod stuck pulling its image is replaced (twice at most), within what is left of the budget
+            rec = create_when_available(pod, spec.get('name', 'swap-bench'), left)
+            print(f"pod {rec['id']} ({rec['machine']}) at ${rec['costPerHr']}/h, budget ${left:.2f}")
+            if pod.wait_ssh(timeout=600):   # healthy pods answer in about 5 minutes
+                break
+            gone = pod.delete()
+            left = round(left - gone['estimated_usd'], 2)
+            print('pod not reachable after 10 min, replacing it:', gone, f'(${left:.2f} of the budget left)')
+        else:
+            raise RuntimeError('no reachable pod after three tries')
+    except BaseException:
+        if (pod.dir / 'pod.json').exists() and not (pod.dir / 'cleanup.json').exists():
+            print('startup failed; deleting the pod:', pod.delete())   # never leave a pod billing after a crash
+        raise
     try:
         tgz = out / 'swapsys.tgz'
         with tarfile.open(tgz, 'w:gz') as t:

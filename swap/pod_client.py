@@ -2,7 +2,7 @@
 cost reaches the cap, even if the caller crashes. Uses the GraphQL API (rest.runpod.io no longer resolves)."""
 from __future__ import annotations
 
-import base64, json, pathlib, subprocess, sys, time, tomllib, urllib.request
+import base64, http.client, json, pathlib, subprocess, sys, time, tomllib, urllib.error, urllib.request
 
 from . import recipe
 
@@ -34,12 +34,24 @@ def _key():
     return tomllib.loads((pathlib.Path.home() / '.runpod/config.toml').read_text())['apikey']
 
 
-def gql(query, variables=None):
-    req = urllib.request.Request('https://api.runpod.io/graphql?api_key=' + _key(),
-                                 data=json.dumps({'query': query, 'variables': variables or {}}).encode(),
-                                 headers={'Content-Type': 'application/json', 'User-Agent': 'bhuman-swap'})
-    with urllib.request.urlopen(req, timeout=60) as r:
-        d = json.loads(r.read())
+def gql(query, variables=None, tries=None):
+    """RunPod GraphQL. Reads and podTerminate are retried on dropped connections (a status check once crashed a run,
+    2026-12-01); creating a pod is never retried here, since a lost reply may still have started one."""
+    if tries is None:
+        q = query.lstrip()
+        tries = 1 if (q.startswith('mutation') and 'podTerminate' not in q) else 4
+    for attempt in range(tries):
+        req = urllib.request.Request('https://api.runpod.io/graphql?api_key=' + _key(),
+                                     data=json.dumps({'query': query, 'variables': variables or {}}).encode(),
+                                     headers={'Content-Type': 'application/json', 'User-Agent': 'bhuman-swap'})
+        try:
+            with urllib.request.urlopen(req, timeout=60) as r:
+                d = json.loads(r.read())
+            break
+        except (OSError, http.client.HTTPException) as e:   # URLError, timeouts, resets, RemoteDisconnected
+            if attempt + 1 >= tries or (isinstance(e, urllib.error.HTTPError) and e.code < 500):
+                raise
+            time.sleep(3 * (attempt + 1))
     if d.get('errors'):
         raise RuntimeError(json.dumps(d['errors'])[:600])
     return d['data']

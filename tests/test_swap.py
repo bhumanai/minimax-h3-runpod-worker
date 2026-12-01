@@ -227,5 +227,25 @@ class PodPlacementTest(unittest.TestCase):
         self.assertIn('no Blackwell GPU available', str(e.exception))   # so the bench waits for a GPU it can afford
 
 
+
+class RunPodApiTest(unittest.TestCase):
+    def test_reads_retry_a_dropped_connection_but_pod_creation_does_not(self):
+        import http.client, io, json as js, unittest.mock as um
+        calls = []
+        def flaky(req, timeout=60):
+            calls.append(js.loads(req.data)['query'])
+            if len(calls) == 1:
+                raise http.client.RemoteDisconnected('Remote end closed connection without response')
+            return io.BytesIO(js.dumps({'data': {'ok': True}}).encode())
+        with um.patch.object(pod_client.urllib.request, 'urlopen', flaky), um.patch.object(pod_client, '_key', lambda: 'k'), \
+                um.patch.object(pod_client.time, 'sleep', lambda s: None):
+            self.assertEqual(pod_client.gql('query { pod { id } }'), {'ok': True})
+            self.assertEqual(len(calls), 2)
+            calls.clear()
+            with self.assertRaises(http.client.RemoteDisconnected):
+                pod_client.gql('mutation { podFindAndDeployOnDemand { id } }')
+            self.assertEqual(len(calls), 1)
+
+
 if __name__ == '__main__':
     unittest.main()
