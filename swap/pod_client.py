@@ -52,6 +52,15 @@ def startup_script() -> str:
     return STARTUP.replace('__COMMIT__', recipe.COMFYUI_COMMIT).replace('__LORAS__', loras)
 
 
+def gpu_price(gpu):
+    """RunPod's secure-cloud hourly price for one GPU of this type, or None if it does not say."""
+    try:
+        d = gql('query($id: String) { gpuTypes(input: {id: $id}) { securePrice } }', {'id': gpu})['gpuTypes']
+        return float(d[0]['securePrice']) if d and d[0].get('securePrice') else None
+    except Exception:
+        return None
+
+
 def terminate(pid, tries=12):
     """Terminate a pod and wait until RunPod no longer lists it."""
     for _ in range(tries):
@@ -89,6 +98,10 @@ class Pod:
                        {'key': 'MINIMAX_H3_LICENSE_ACCEPTED', 'value': '1'}]}
         d, errors = None, []
         for gpu in GPUS:
+            price = gpu_price(gpu)
+            if price is not None and price * 0.25 > budget_usd:   # check before deploying: a deployed pod bills at once
+                errors.append(f'{gpu}: ${price}/h is too much for a ${budget_usd} budget')
+                continue
             for _ in range(3):
                 try:
                     d = gql('mutation($input: PodFindAndDeployOnDemandInput) { podFindAndDeployOnDemand(input: $input) '
@@ -106,6 +119,8 @@ class Pod:
             if d:
                 break
         if not d:
+            if errors and all('too much for a' in e for e in errors):
+                raise RuntimeError('budget too small for any Blackwell GPU: ' + ' | '.join(errors))
             raise RuntimeError('no Blackwell GPU available: ' + ' | '.join(errors))
         if float(d['costPerHr']) * 0.25 > budget_usd:      # the budget must cover at least 15 minutes (one short case)
             terminate(d['id'])        # it is already deployed and billing; never leave a refused pod running
@@ -135,10 +150,16 @@ class Pod:
                 'ssh': bool(ssh), 'spent_usd': self.spent()}
 
     def wait_ssh(self, timeout=1500):
-        t0 = time.time()
+        t0, shown = time.time(), 0
         while time.time() - t0 < timeout:
-            if self.status().get('ssh') and self.ssh('true', check=False, quiet=True) == 0:
+            st = self.status()
+            if st.get('ssh') and self.ssh('true', check=False, quiet=True) == 0:
+                print(f'pod reachable after {(time.time() - t0) / 60:.1f} min', flush=True)
                 return True
+            if time.time() - shown >= 120:      # a container that never reports uptime is still pulling its image
+                shown = time.time()
+                print(f"  {(time.time() - t0) / 60:.0f} min: {st.get('status')}, "
+                      f"{'container up ' + str(st.get('uptime')) + 's' if st.get('uptime') else 'still pulling the image'}", flush=True)
             time.sleep(20)
         return False
 

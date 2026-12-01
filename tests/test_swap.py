@@ -184,6 +184,8 @@ class PodPlacementTest(unittest.TestCase):
                            {'id': 'b', 'costPerHr': 2.69, 'machine': {'location': 'IE'}}])
         def fake_gql(q, v=None):
             calls.append(q)
+            if 'gpuTypes' in q:
+                return {'gpuTypes': [{'securePrice': 2.69}]}
             return {'podFindAndDeployOnDemand': next(placements)}
         import tempfile, unittest.mock as um
         with tempfile.TemporaryDirectory() as d, um.patch.object(pod_client, 'gql', fake_gql), \
@@ -199,14 +201,30 @@ class PodPlacementTest(unittest.TestCase):
         killed = []
         import tempfile, unittest.mock as um
         with tempfile.TemporaryDirectory() as d, \
-                um.patch.object(pod_client, 'gql', lambda q, v=None: {'podFindAndDeployOnDemand':
-                                {'id': 'x', 'costPerHr': 2.69, 'machine': {'location': 'US'}}}), \
+                um.patch.object(pod_client, 'gql', lambda q, v=None: {'gpuTypes': [{'securePrice': None}]} if 'gpuTypes' in q
+                                else {'podFindAndDeployOnDemand': {'id': 'x', 'costPerHr': 2.69, 'machine': {'location': 'US'}}}), \
                 um.patch.object(pod_client, 'terminate', killed.append), \
                 um.patch.object(pod_client, 'startup_script', lambda: 'true'), \
                 um.patch.object(pod_client.pathlib.Path, 'read_text', lambda self: 'ssh-ed25519 AAAA test'):
             with self.assertRaises(RuntimeError):
                 pod_client.Pod(d).create('t', 0.5)
         self.assertEqual(killed, ['x'])
+
+    def test_gpus_priced_over_the_budget_are_never_deployed(self):
+        deployed = []
+        def fake_gql(q, v=None):
+            if 'gpuTypes' in q:
+                return {'gpuTypes': [{'securePrice': 8.99 if v['id'] == 'NVIDIA B200' else 2.69}]}
+            deployed.append(v['input']['gpuTypeId'])
+            raise RuntimeError('There are no longer any instances available')
+        import tempfile, unittest.mock as um
+        with tempfile.TemporaryDirectory() as d, um.patch.object(pod_client, 'gql', fake_gql), \
+                um.patch.object(pod_client, 'startup_script', lambda: 'true'), \
+                um.patch.object(pod_client.pathlib.Path, 'read_text', lambda self: 'ssh-ed25519 AAAA test'):
+            with self.assertRaises(RuntimeError) as e:
+                pod_client.Pod(d).create('t', 1.0)
+        self.assertNotIn('NVIDIA B200', deployed)
+        self.assertIn('no Blackwell GPU available', str(e.exception))   # so the bench waits for a GPU it can afford
 
 
 if __name__ == '__main__':

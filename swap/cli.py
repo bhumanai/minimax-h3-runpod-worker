@@ -79,7 +79,7 @@ def bench(spec_path, out_dir, budget):
     pod = Pod(out / 'pod')
     rec = None
     left = budget
-    for attempt in range(2):            # a pod stuck pulling its image is replaced once, within what is left of the budget
+    for attempt in range(3):            # a pod stuck pulling its image is replaced (twice at most), within what is left of the budget
         rec = create_when_available(pod, spec.get('name', 'swap-bench'), left)
         print(f"pod {rec['id']} ({rec['machine']}) at ${rec['costPerHr']}/h, budget ${left:.2f}")
         if pod.wait_ssh(timeout=600):   # healthy pods answer in about 5 minutes
@@ -88,7 +88,7 @@ def bench(spec_path, out_dir, budget):
         left = round(left - gone['estimated_usd'], 2)
         print('pod not reachable after 10 min, replacing it:', gone, f'(${left:.2f} of the budget left)')
     else:
-        raise RuntimeError('no reachable pod after two tries')
+        raise RuntimeError('no reachable pod after three tries')
     try:
         tgz = out / 'swapsys.tgz'
         with tarfile.open(tgz, 'w:gz') as t:
