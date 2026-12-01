@@ -6,18 +6,25 @@ trap 'echo BOOTSTRAP_FAILED at line $LINENO' ERR
 LS_COMMIT=$1; LS_WEIGHTS_REPO=$2; LS_WEIGHTS_REV=$3; EASYOCR_VERSION=$4; RVM_COMMIT=$5
 
 if ! command -v c++ >/dev/null; then
-  # The default Ubuntu mirrors are unreachable over port 80 on some hosts; use an HTTPS mirror.
-  cat > /etc/apt/sources.list.d/kernel.sources <<'X'
-Types: deb
-URIs: https://mirrors.edge.kernel.org/ubuntu
-Suites: noble noble-updates
-Components: main universe
-Signed-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg
-X
+  # Some hosts cannot reach the default Ubuntu mirrors on port 80, and on 2026-12-01 one could not reach kernel.org
+  # either; try HTTPS mirrors in turn, then the image's own sources, until g++ installs.
   mv /etc/apt/sources.list.d/ubuntu.sources /root/ubuntu.sources.bak 2>/dev/null || true
   rm -f /etc/apt/sources.list.d/cuda*.list
-  apt-get update -qq || true
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++ > /root/gpp.log 2>&1 || { tail -20 /root/gpp.log; false; }
+  for MIRROR in https://mirrors.edge.kernel.org/ubuntu https://mirrors.mit.edu/ubuntu https://mirror.us.leaseweb.net/ubuntu \
+                https://mirrors.ocf.berkeley.edu/ubuntu https://ftp.halifax.rwth-aachen.de/ubuntu original; do
+    rm -f /etc/apt/sources.list.d/mirror.sources
+    if [ "$MIRROR" = original ]; then
+      cp /root/ubuntu.sources.bak /etc/apt/sources.list.d/ubuntu.sources 2>/dev/null || true
+    else
+      printf 'Types: deb\nURIs: %s\nSuites: noble noble-updates\nComponents: main universe\nSigned-By: /usr/share/keyrings/ubuntu-archive-keyring.gpg\n' "$MIRROR" > /etc/apt/sources.list.d/mirror.sources
+    fi
+    echo "apt mirror: $MIRROR" >> /root/gpp.log
+    if timeout 120 apt-get update -qq >> /root/gpp.log 2>&1 && \
+       DEBIAN_FRONTEND=noninteractive timeout 600 apt-get install -y -qq g++ >> /root/gpp.log 2>&1; then
+      break
+    fi
+    rm -f /etc/apt/sources.list.d/ubuntu.sources
+  done
 fi
 # Some hosts install g++ without the c++ alias that pip builds call (insightface failed this way on 2026-12-01).
 if ! command -v c++ >/dev/null; then
