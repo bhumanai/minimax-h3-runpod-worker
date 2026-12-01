@@ -67,7 +67,17 @@ def bench(spec_path, out_dir, budget):
     packs_dir = pathlib.Path(spec.get('packs', out / 'packs'))
     packs = {n: ensure_pack(n, s, packs_dir) for n, s in spec['identities'].items()}
     for c in spec['cases']:
-        if c.get('speech_text'):
+        if c.get('fit_speech'):          # place and pace the new line on the carrier's own on-camera talking
+            from . import rhythm
+            voice = packs[c['identity']].get('voice_id')
+            if not voice or not c.get('speech_text'):
+                raise RuntimeError(f"case {c['case']}: fit_speech needs speech_text and a voice_id")
+            r = rhythm.fit(video=c['source'], message=c['speech_text'], voice_id=voice, out_dir=out / f"{c['case']}-rhythm",
+                           after=float(c.get('start', 0)), transcript=c.get('transcript'))
+            c['speech'], c['start'], c['duration'] = r['speech'], r['start'], r['duration']
+            print(f"{c['case']}: speech fitted to {r['start']}-{r['start'] + r['duration']:.2f}s, "
+                  f"talk overlap {r['report']['talk_overlap']:.0%}: " + ' / '.join(r['lines']))
+        elif c.get('speech_text'):
             voice = packs[c['identity']].get('voice_id')
             if not voice:
                 raise RuntimeError(f"identity {c['identity']} has no voice_id for speech_text")
@@ -198,6 +208,10 @@ def scorecard(spec, out):
         f = m['final']; th = m['thresholds']
         ws = [w for w in m['windows'] if w['type'] == 'window']
         tries = ', '.join(str(len(w['attempts'])) for w in ws)
+        rj = out / f"{c['case']}-rhythm" / 'rhythm.json'
+        if rj.exists():                  # speech fitted to the carrier's talking: did it land while they talk?
+            rr = json.loads(rj.read_text())
+            m['reasons'] = m['reasons'] + [f"talk overlap {rr['talk_overlap']:.0%}"]
         rows.append(f"| {c['case']} ({m.get('mode', 'body')}, {m.get('profile', 'base')}) | {'yes' if m['passed'] else 'NO'} | {f['likeness']:.2f} ({th['likeness']:.2f}) | "
                     f"{f['original']:.2f} | {f['snapback_frames']} fr | {f['lipsync'] if f['lipsync'] is not None else '-'} | "
                     f"{(str(round(100 * f['leftover_overlay'])) + '%') if 'leftover_overlay' in f else 'not checked'} | "

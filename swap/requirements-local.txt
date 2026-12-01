@@ -1,0 +1,4 @@
+# Local (laptop) side of the swap CLI: identity packs, the speech fitter (MediaPipe mouth tracking), the judge.
+mediapipe==1.2.3
+opencv-python-headless==5.1.0.95
+numpy==2.5.5
