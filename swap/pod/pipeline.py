@@ -13,7 +13,7 @@ import cv2
 import numpy as np
 
 from swap import gates, recipe, windows
-from swap.prompt import build_prompt
+from swap.prompt import build_prompt, build_head_prompt
 
 COMFY = 'http://127.0.0.1:8188'
 COMFY_IN, COMFY_OUT = Path('/comfyui/input'), Path('/comfyui/output')
@@ -562,7 +562,9 @@ def run(job):
         else:
             plate_info = {'used': False, 'reason': 'camera moves or too little of the shot to see behind the graphics'}
         log('clean plate', plate_info)
-    t = time.time(); cleaned = clean(frames, a, plate=plate); timings['clean_s'] = round(time.time() - t, 1)
+    mode = job.get('mode', 'body')
+    md = recipe.MODES[mode]
+    t = time.time(); cleaned = clean(frames, a, blur_skin=md['blur_skin'], plate=plate); timings['clean_s'] = round(time.time() - t, 1)
     items = windows.plan(a['shots'], a['present'])
     storyboard(frames, cleaned, a, items, out / 'storyboard.jpg')
     erased = any(m.any() for m in a['overlay'])
@@ -575,7 +577,8 @@ def run(job):
 
     tag = f"{job['case']}-{uuid.uuid4().hex[:6]}"
     ref_names = []
-    for k, p in enumerate(ident['refs']):
+    model_refs = ident['refs'][:md['max_refs']] if md['max_refs'] else ident['refs']   # likeness still scores all refs
+    for k, p in enumerate(model_refs):
         name = f'{tag}-ref{k}.png'; cv2.imwrite(str(COMFY_IN / name), cutout_ref(cv2.imread(p))); ref_names.append(name)
         shutil.copy(COMFY_IN / name, out / f'ref{k}-cutout.png')
 
@@ -600,16 +603,21 @@ def run(job):
             cont = f'{tag}-w{wi}-cont.png'
             cv2.imwrite(str(COMFY_IN / cont), pframes[item.start - pw.start])
             refs.append(cont)
-        prompt = build_prompt(description=ident['description'], n_identity_refs=len(ref_names),
-                              continuity_ref=len(refs) > len(ref_names), new_speech=bool(sp), erased_overlays=erased,
-                              blurred_mouth=True, blurred_skin=True,
-                              trigger=recipe.PROFILES[job.get('profile', 'base')]['trigger'])
+        trigger = recipe.PROFILES[job.get('profile', 'base')]['trigger']
+        if mode == 'head':
+            prompt = build_head_prompt(description=ident['description'], continuity_ref=len(refs) > len(ref_names),
+                                       new_speech=bool(sp), erased_overlays=erased, blurred_mouth=True, trigger=trigger)
+        else:
+            prompt = build_prompt(description=ident['description'], n_identity_refs=len(ref_names),
+                                  continuity_ref=len(refs) > len(ref_names), new_speech=bool(sp), erased_overlays=erased,
+                                  blurred_mouth=True, blurred_skin=True, trigger=trigger)
+        (out / f'w{wi}-prompt.txt').write_text(prompt)
         attempts, best = [], None
         for at in gates.LADDER:
             seed = int(job.get('seed', 20261130)) + 1000 * wi + at.seed_offset
             g = recipe.build_graph(prompt=prompt, refs=refs, guide=guide_name, speech=sp, width=W, height=H,
                                    length=item.length, seed=seed, swap_strength=at.swap_strength, prefix=f'swap/{tag}-w{wi}',
-                                   profile=job.get('profile', 'base'))
+                                   profile=job.get('profile', 'base'), mode=mode)
             try:
                 path, secs = render(g)
             except Exception as e:
@@ -705,8 +713,9 @@ def run(job):
         'clean_plate': plate_info, 'lip_attempts': lip_attempts if speech_wav else [],
         'windows': report, 'timings': {**timings, 'total_s': round(time.time() - t_start, 1)},
         'gpu_usd': round((time.time() - t_start) / 3600 * float(job.get('gpu_usd_per_hour', 0)), 2),
-        'profile': job.get('profile', 'base'),
-        'recipe': {'comfyui': recipe.COMFYUI_COMMIT, 'unet': recipe.PROFILES[job.get('profile', 'base')]['unet'], 'swap_lora': recipe.SWAP_LORA,
+        'profile': job.get('profile', 'base'), 'mode': mode,
+        'recipe': {'comfyui': recipe.COMFYUI_COMMIT, 'unet': recipe.PROFILES[job.get('profile', 'base')]['unet'], 'swap_lora': md['lora'],
+                   'scheduler': md['scheduler'],
                    'turbo_lora': recipe.TURBO_LORA, 'steps': recipe.STEPS, 'latentsync': recipe.LATENTSYNC_COMMIT},
     }
     (out / 'manifest.json').write_text(json.dumps(manifest, indent=2, default=to_json))

@@ -47,10 +47,21 @@ PROFILES = {
     'realism': {'unet': SINGULARITY_UNET, 'loras': [(EMA_LORA, 1.0), (PEOPLE_LORA, 1.0)], 'trigger': 'r34l1sm'},
 }
 
+# What gets replaced. 'body': the whole person (character swap add-on). 'head': only the head, keeping the
+# performer's body, clothing, light and room (experimental head swap add-on, same author). The head swap
+# takes one face picture, per its docs, and its published workflow uses the beta scheduler.
+HEAD_SWAP_LORA = 'minimax_h3_head_swap_v1.0_r32.safetensors'
+PROFILE_ASSETS[HEAD_SWAP_LORA] = ('https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI/resolve/'
+                                  '5a2770de134c2f006790dddcb9ecaad3d88836f2/loras/' + HEAD_SWAP_LORA, 'loras')
+MODES = {
+    'body': {'lora': SWAP_LORA, 'scheduler': 'simple', 'max_refs': None, 'blur_skin': True},
+    'head': {'lora': HEAD_SWAP_LORA, 'scheduler': 'beta', 'max_refs': 1, 'blur_skin': False},
+}
 
-def profile_assets(profile: str) -> dict:
+
+def profile_assets(profile: str, mode: str = 'body') -> dict:
     p = PROFILES[profile]
-    names = [p['unet']] + [n for n, _ in p['loras']]
+    names = [p['unet']] + [n for n, _ in p['loras']] + [MODES[mode]['lora']]
     return {n: PROFILE_ASSETS[n] for n in names if n in PROFILE_ASSETS}
 
 
@@ -64,7 +75,8 @@ def work_size(src_w: int, src_h: int, long_edge: int = 1280) -> tuple[int, int]:
 
 
 def build_graph(*, prompt: str, refs: list[str], guide: str, speech: str | None, width: int, height: int,
-                length: int, seed: int, swap_strength: float = 1.0, prefix: str = 'swap/out', profile: str = 'base') -> dict:
+                length: int, seed: int, swap_strength: float = 1.0, prefix: str = 'swap/out', profile: str = 'base',
+                mode: str = 'body') -> dict:
     """ComfyUI API graph. The guide clip is anchored with Add Guide on an empty AV latent (sampling
     from the reference node's latent made H3 copy the guide), refs become <Picture 1..n>, and new
     speech becomes <Audio 1> so the mouth is drawn from it."""
@@ -81,7 +93,9 @@ def build_graph(*, prompt: str, refs: list[str], guide: str, speech: str | None,
         raise ValueError('prompt must name <Audio 1> when new speech is given')
     if profile not in PROFILES:
         raise ValueError(f'unknown profile {profile}')
-    prof = PROFILES[profile]
+    if mode not in MODES:
+        raise ValueError(f'unknown mode {mode}')
+    prof, md = PROFILES[profile], MODES[mode]
     g: dict[str, dict] = {
         '2': {'class_type': 'LoadVideo', 'inputs': {'file': guide}},
         '3': {'class_type': 'GetVideoComponents', 'inputs': {'video': ['2', 0]}},
@@ -89,7 +103,7 @@ def build_graph(*, prompt: str, refs: list[str], guide: str, speech: str | None,
         '5': {'class_type': 'VAELoader', 'inputs': {'vae_name': AUDIO_VAE}},
         '6': {'class_type': 'UNETLoader', 'inputs': {'unet_name': prof['unet'], 'weight_dtype': 'default'}},
         '7': {'class_type': 'CLIPLoader', 'inputs': {'clip_name': TEXT_ENCODER, 'type': 'minimax', 'device': 'default'}},
-        '31': {'class_type': 'LoraLoaderModelOnly', 'inputs': {'model': None, 'lora_name': SWAP_LORA, 'strength_model': float(swap_strength)}},
+        '31': {'class_type': 'LoraLoaderModelOnly', 'inputs': {'model': None, 'lora_name': md['lora'], 'strength_model': float(swap_strength)}},
         '32': {'class_type': 'MiniMaxH3SigmaShift', 'inputs': {'model': ['31', 0], 'shift_video': SIGMA_SHIFT[0], 'shift_audio': SIGMA_SHIFT[1]}},
         '9': {'class_type': 'MiniMaxH3ReferenceToVideo', 'inputs': {
             'clip': ['7', 0], 'vae': ['4', 0], 'audio_vae': ['5', 0], 'prompt': prompt,
@@ -101,7 +115,7 @@ def build_graph(*, prompt: str, refs: list[str], guide: str, speech: str | None,
         '10': {'class_type': 'CFGGuider', 'inputs': {'model': ['32', 0], 'positive': ['20', 0], 'negative': ['20', 0], 'cfg': 1.0}},
         '11': {'class_type': 'RandomNoise', 'inputs': {'noise_seed': int(seed)}},
         '12': {'class_type': 'KSamplerSelect', 'inputs': {'sampler_name': 'euler'}},
-        '13': {'class_type': 'BasicScheduler', 'inputs': {'model': ['32', 0], 'scheduler': 'simple', 'steps': STEPS, 'denoise': 1.0}},
+        '13': {'class_type': 'BasicScheduler', 'inputs': {'model': ['32', 0], 'scheduler': md['scheduler'], 'steps': STEPS, 'denoise': 1.0}},
         '14': {'class_type': 'SamplerCustomAdvanced', 'inputs': {
             'noise': ['11', 0], 'guider': ['10', 0], 'sampler': ['12', 0], 'sigmas': ['13', 0], 'latent_image': ['33', 0]}},
         '15': {'class_type': 'VAEDecode', 'inputs': {'samples': ['14', 0], 'vae': ['4', 0]}},

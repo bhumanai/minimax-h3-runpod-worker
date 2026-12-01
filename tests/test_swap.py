@@ -1,7 +1,8 @@
 import unittest
 
 from swap import gates, recipe, windows
-from swap.prompt import build_prompt
+from swap.prompt import build_head_prompt, build_prompt
+from swap import pod_client
 from swap.pod_client import startup_script
 
 
@@ -133,6 +134,65 @@ class GatesTest(unittest.TestCase):
         self.assertNotEqual(gates.LADDER[1].seed_offset, gates.LADDER[0].seed_offset)
         self.assertGreater(gates.LADDER[-1].swap_strength, 1.0)
         self.assertEqual(gates.judge_lipsync(4.0, gates.thresholds_for(0.7)), ['lip sync 4.0 < 5.0'])
+
+
+
+class HeadModeTest(unittest.TestCase):
+    def test_head_mode_swaps_the_add_on_and_scheduler_only(self):
+        kw = dict(prompt='<Picture 1> <Audio 1>', refs=['a.png'], guide='g.mp4', speech='s.wav', width=704, height=1280,
+                  length=124, seed=1)
+        body, head = recipe.build_graph(**kw), recipe.build_graph(**kw, mode='head')
+        self.assertEqual(body['31']['inputs']['lora_name'], recipe.SWAP_LORA)
+        self.assertEqual(head['31']['inputs']['lora_name'], recipe.HEAD_SWAP_LORA)
+        self.assertEqual(head['13']['inputs']['scheduler'], 'beta')
+        self.assertEqual(body['13']['inputs']['scheduler'], 'simple')
+        self.assertEqual(head['20']['inputs']['image'], ['3', 0])          # the whole guide goes through Add Guide
+        self.assertEqual({k: v for k, v in head.items() if k not in ('31', '13')},
+                         {k: v for k, v in body.items() if k not in ('31', '13')})
+        with self.assertRaises(ValueError):
+            recipe.build_graph(**kw, mode='torso')
+
+    def test_head_mode_fetches_its_add_on_and_keeps_the_body_unblurred(self):
+        self.assertIn(recipe.HEAD_SWAP_LORA, recipe.profile_assets('base', 'head'))
+        self.assertNotIn(recipe.HEAD_SWAP_LORA, recipe.profile_assets('base', 'body'))
+        self.assertIn('5a2770de', recipe.profile_assets('base', 'head')[recipe.HEAD_SWAP_LORA][0])
+        self.assertEqual(recipe.MODES['head']['max_refs'], 1)
+        self.assertFalse(recipe.MODES['head']['blur_skin'])
+
+    def test_head_prompt_follows_the_published_template(self):
+        p = build_head_prompt(description='Male, short dark-brown hair, full beard', new_speech=True,
+                              erased_overlays=True, blurred_mouth=True)
+        self.assertTrue(p.startswith('head_swap:'))
+        for part in ('<Picture 1>', '<Video 1>', '<Subject 2>', '<Audio 1>', 'Facial details of <Subject 1>:\nMale, short',
+                     'retention_analysis:', 'smudged patches', 'blurred lower face'):
+            self.assertIn(part, p)
+        self.assertNotIn('<Picture 2>', p)
+        self.assertIn('<Picture 2>', build_head_prompt(description='x', continuity_ref=True))
+        self.assertNotIn('<Audio 1>', build_head_prompt(description='x'))
+        self.assertIn('r34l1sm, [video editing', build_head_prompt(description='x', trigger='r34l1sm'))
+        d = build_head_prompt(description='man with a neatly trimmed beard, fair skin, and wearing a black crew-neck t-shirt')
+        self.assertIn('trimmed beard, fair skin\n', d)
+        self.assertNotIn('t-shirt', d)
+
+
+
+class PodPlacementTest(unittest.TestCase):
+    def test_a_pod_placed_in_a_stuck_datacenter_is_replaced(self):
+        calls, killed = [], []
+        placements = iter([{'id': 'a', 'costPerHr': 2.69, 'machine': {'location': 'RO'}},
+                           {'id': 'b', 'costPerHr': 2.69, 'machine': {'location': 'IE'}}])
+        def fake_gql(q, v=None):
+            calls.append(q)
+            return {'podFindAndDeployOnDemand': next(placements)}
+        import tempfile, unittest.mock as um
+        with tempfile.TemporaryDirectory() as d, um.patch.object(pod_client, 'gql', fake_gql), \
+                um.patch.object(pod_client, 'terminate', killed.append), \
+                um.patch.object(pod_client, 'startup_script', lambda: 'true'), \
+                um.patch.object(pod_client.subprocess, 'Popen'), \
+                um.patch.object(pod_client.pathlib.Path, 'read_text', lambda self: 'ssh-ed25519 AAAA test'):
+            rec = pod_client.Pod(d).create('t', 5.0)
+        self.assertEqual(killed, ['a'])
+        self.assertEqual(rec['id'], 'b')
 
 
 if __name__ == '__main__':

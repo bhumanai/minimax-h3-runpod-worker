@@ -9,6 +9,9 @@ from . import recipe
 # Blackwell only: the H3 text encoder is NVFP4. Cheapest first.
 GPUS = ('NVIDIA RTX PRO 6000 Blackwell Server Edition', 'NVIDIA RTX PRO 6000 Blackwell Workstation Edition', 'NVIDIA B200')
 SSH_KEY = pathlib.Path.home() / '.ssh/id_ed25519'
+# Datacenters whose pods never finished pulling our image (Romania, twice on 2026-11-30). A pod placed
+# there is terminated at once (seconds of billing) and a new one is requested.
+AVOID_LOCATIONS = {'RO'}
 
 # Starts sshd, downloads the H3 weights (base image script), pins ComfyUI, fetches the pinned LoRAs, starts ComfyUI.
 STARTUP = r'''
@@ -49,6 +52,22 @@ def startup_script() -> str:
     return STARTUP.replace('__COMMIT__', recipe.COMFYUI_COMMIT).replace('__LORAS__', loras)
 
 
+def terminate(pid, tries=12):
+    """Terminate a pod and wait until RunPod no longer lists it."""
+    for _ in range(tries):
+        try:
+            gql('mutation($id: String!) { podTerminate(input: {podId: $id}) }', {'id': pid})
+        except Exception:
+            pass
+        try:
+            if not gql('query($id: String!) { pod(input: {podId: $id}) { id } }', {'id': pid})['pod']:
+                return True
+        except Exception:
+            pass
+        time.sleep(5)
+    raise RuntimeError(f'pod {pid} deletion not confirmed; delete it in RunPod')
+
+
 class Pod:
     def __init__(self, state_dir: pathlib.Path):
         self.dir = pathlib.Path(state_dir); self.dir.mkdir(parents=True, exist_ok=True)
@@ -70,13 +89,22 @@ class Pod:
                        {'key': 'MINIMAX_H3_LICENSE_ACCEPTED', 'value': '1'}]}
         d, errors = None, []
         for gpu in GPUS:
-            try:
-                d = gql('mutation($input: PodFindAndDeployOnDemandInput) { podFindAndDeployOnDemand(input: $input) '
-                        '{ id costPerHr machine { gpuDisplayName location } } }', {'input': {**inp, 'gpuTypeId': gpu}})['podFindAndDeployOnDemand']
-                if d:
+            for _ in range(3):
+                try:
+                    d = gql('mutation($input: PodFindAndDeployOnDemandInput) { podFindAndDeployOnDemand(input: $input) '
+                            '{ id costPerHr machine { gpuDisplayName location } } }', {'input': {**inp, 'gpuTypeId': gpu}})['podFindAndDeployOnDemand']
+                except RuntimeError as e:
+                    errors.append(f'{gpu}: {e}'[:200]); d = None
                     break
-            except RuntimeError as e:
-                errors.append(f'{gpu}: {e}'[:200])
+                loc = ((d or {}).get('machine') or {}).get('location')
+                if d and loc in AVOID_LOCATIONS:
+                    print(f'pod {d["id"]} landed in {loc}, where pods get stuck; replacing it', flush=True)
+                    terminate(d['id'])
+                    errors.append(f'{gpu}: placed in {loc}'); d = None
+                    continue
+                break
+            if d:
+                break
         if not d:
             raise RuntimeError('no Blackwell GPU available: ' + ' | '.join(errors))
         if float(d['costPerHr']) * 0.5 > budget_usd:
@@ -115,20 +143,13 @@ class Pod:
 
     def delete(self):
         pid = self.rec['id']
-        for _ in range(12):
-            try:
-                gql('mutation($id: String!) { podTerminate(input: {podId: $id}) }', {'id': pid})
-            except Exception:
-                pass
-            try:
-                if not gql('query($id: String!) { pod(input: {podId: $id}) { id } }', {'id': pid})['pod']:
-                    rec = {'pod_id': pid, 'deleted': True, 'estimated_usd': self.spent()}
-                    (self.dir / 'cleanup.json').write_text(json.dumps(rec))
-                    return rec
-            except Exception:
-                pass
-            time.sleep(5)
-        raise RuntimeError('pod deletion not confirmed; run delete again')
+        try:
+            terminate(pid)
+        except RuntimeError:
+            raise RuntimeError('pod deletion not confirmed; run delete again')
+        rec = {'pod_id': pid, 'deleted': True, 'estimated_usd': self.spent()}
+        (self.dir / 'cleanup.json').write_text(json.dumps(rec))
+        return rec
 
     def _ssh_base(self, scp=False):
         c = json.loads((self.dir / 'connection.json').read_text())

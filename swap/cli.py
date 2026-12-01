@@ -99,7 +99,7 @@ def bench(spec_path, out_dir, budget):
         wait_for(pod, 'grep -h LORAS_READY /models.log; python3 -c "import urllib.request;urllib.request.urlopen(\'http://127.0.0.1:8188/system_stats\',timeout=5);print(\'COMFY_UP\')" 2>/dev/null',
                  'COMFY_UP', fail_markers=(), timeout=2400)
         wait_for(pod, 'tail -5 /root/bootstrap.log', 'SWAP_READY', fail_markers=('BOOTSTRAP_FAILED',), timeout=1800)
-        fetch_profile_assets(pod, {c.get('profile', 'base') for c in spec['cases']})
+        fetch_profile_assets(pod, {(c.get('profile', 'base'), c.get('mode', 'body')) for c in spec['cases']})
         uploaded = {}
         for c in spec['cases']:
             try:
@@ -115,11 +115,11 @@ def bench(spec_path, out_dir, budget):
     print(card)
 
 
-def fetch_profile_assets(pod, profiles):
-    """Download the model files a profile needs (pinned revisions) onto the pod, once, and wait for them."""
+def fetch_profile_assets(pod, combos):
+    """Download the model files each (profile, mode) needs (pinned revisions) onto the pod, once, and wait for them."""
     assets = {}
-    for p in profiles:
-        assets.update(recipe.profile_assets(p))
+    for profile, mode in combos:
+        assets.update(recipe.profile_assets(profile, mode))
     if not assets:
         return
     lines = [f'python3 /root/swapsys/swap/pod/fetch.py "{url}" /runpod-volume/models/{folder}/{name}'
@@ -142,7 +142,8 @@ def run_case(pod, c, packs, packs_dir, uploaded, rec, out):
         pod.put(packs_dir / pk['name'] / r, f'{jobdir}/refs/{r}')
     job = {'case': c['case'], 'source': uploaded[src], 'start': c.get('start', 0), 'seed': c.get('seed', 20261130),
            'identity': {'name': pk['name'], 'description': pk['description'], 'refs': [f'{jobdir}/refs/{r}' for r in pk['refs']]},
-           'out': f'{jobdir}/out', 'gpu_usd_per_hour': rec['costPerHr'], 'profile': c.get('profile', 'base')}
+           'out': f'{jobdir}/out', 'gpu_usd_per_hour': rec['costPerHr'], 'profile': c.get('profile', 'base'),
+           'mode': c.get('mode', 'body')}
     if c.get('duration'):
         job['duration'] = c['duration']
     if c.get('speech'):
@@ -181,7 +182,7 @@ def scorecard(spec, out):
         f = m['final']; th = m['thresholds']
         ws = [w for w in m['windows'] if w['type'] == 'window']
         tries = ', '.join(str(len(w['attempts'])) for w in ws)
-        rows.append(f"| {c['case']} ({m.get('profile', 'base')}) | {'yes' if m['passed'] else 'NO'} | {f['likeness']:.2f} ({th['likeness']:.2f}) | "
+        rows.append(f"| {c['case']} ({m.get('mode', 'body')}, {m.get('profile', 'base')}) | {'yes' if m['passed'] else 'NO'} | {f['likeness']:.2f} ({th['likeness']:.2f}) | "
                     f"{f['original']:.2f} | {f['snapback_frames']} fr | {f['lipsync'] if f['lipsync'] is not None else '-'} | "
                     f"{(str(round(100 * f['leftover_overlay'])) + '%') if 'leftover_overlay' in f else 'not checked'} | "
                     f"{len(ws)} ({tries}) | ${m['gpu_usd']} / {m['timings']['total_s']:.0f}s | {'; '.join(m['reasons'])[:120]} |")
