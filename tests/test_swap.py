@@ -134,6 +134,7 @@ class GatesTest(unittest.TestCase):
         self.assertNotEqual(gates.LADDER[1].seed_offset, gates.LADDER[0].seed_offset)
         self.assertGreater(gates.LADDER[-1].swap_strength, 1.0)
         self.assertEqual(gates.judge_lipsync(4.0, gates.thresholds_for(0.7)), ['lip sync 4.0 < 5.0'])
+        self.assertGreater(gates.NATURAL_LIPSYNC, gates.MIN_LIPSYNC)   # skip the extra mouth pass only near real-footage sync
 
 
 
@@ -193,6 +194,19 @@ class PodPlacementTest(unittest.TestCase):
             rec = pod_client.Pod(d).create('t', 5.0)
         self.assertEqual(killed, ['a'])
         self.assertEqual(rec['id'], 'b')
+
+    def test_a_pod_refused_for_its_price_is_terminated(self):
+        killed = []
+        import tempfile, unittest.mock as um
+        with tempfile.TemporaryDirectory() as d, \
+                um.patch.object(pod_client, 'gql', lambda q, v=None: {'podFindAndDeployOnDemand':
+                                {'id': 'x', 'costPerHr': 2.69, 'machine': {'location': 'US'}}}), \
+                um.patch.object(pod_client, 'terminate', killed.append), \
+                um.patch.object(pod_client, 'startup_script', lambda: 'true'), \
+                um.patch.object(pod_client.pathlib.Path, 'read_text', lambda self: 'ssh-ed25519 AAAA test'):
+            with self.assertRaises(RuntimeError):
+                pod_client.Pod(d).create('t', 0.5)
+        self.assertEqual(killed, ['x'])
 
 
 if __name__ == '__main__':

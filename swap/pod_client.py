@@ -107,8 +107,9 @@ class Pod:
                 break
         if not d:
             raise RuntimeError('no Blackwell GPU available: ' + ' | '.join(errors))
-        if float(d['costPerHr']) * 0.5 > budget_usd:
-            raise RuntimeError(f"GPU costs ${d['costPerHr']}/h, too much for a ${budget_usd} budget")
+        if float(d['costPerHr']) * 0.25 > budget_usd:      # the budget must cover at least 15 minutes (one short case)
+            terminate(d['id'])        # it is already deployed and billing; never leave a refused pod running
+            raise RuntimeError(f"GPU costs ${d['costPerHr']}/h, too much for a ${budget_usd} budget (pod {d['id']} terminated)")
         rec = {'id': d['id'], 'costPerHr': float(d['costPerHr']), 'created': time.time(), 'machine': d.get('machine'),
                'budget_usd': budget_usd}
         rec['deadline'] = rec['created'] + (budget_usd - 0.2) / rec['costPerHr'] * 3600

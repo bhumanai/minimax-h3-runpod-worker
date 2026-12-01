@@ -9,7 +9,10 @@ SNAPBACK_RUN = 12            # frames (0.5 s) in a row that look more like the o
 MAX_ORIGINAL_SIMILARITY = 0.30
 LIKENESS_MARGIN = 0.30       # allowed drop below the identity's own photo-to-photo similarity
 MIN_LIKENESS = 0.35
-MIN_LIPSYNC = 5.0            # SyncNet confidence; real phone footage scored ~7 in our tests
+MIN_LIPSYNC = 5.0
+# Real camera footage scores about 7. When the swap model's own lips already reach this, a second AI pass on
+# the mouth (LatentSync) adds no realism and redraws the lips and beard, so it is skipped.
+NATURAL_LIPSYNC = 6.5            # SyncNet confidence; real phone footage scored ~7 in our tests
 MAX_MISSING_FACE = 0.25      # share of sampled frames where no face is found
 MAX_LEFTOVER_OVERLAY = 0.10  # share of frames with text or a stray face where on-screen graphics were erased
 MAX_BACKGROUND_CHANGE = 45.0 # mean abs difference (0-255) outside the person: above this the scene was replaced

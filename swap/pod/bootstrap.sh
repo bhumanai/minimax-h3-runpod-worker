@@ -17,8 +17,15 @@ X
   mv /etc/apt/sources.list.d/ubuntu.sources /root/ubuntu.sources.bak 2>/dev/null || true
   rm -f /etc/apt/sources.list.d/cuda*.list
   apt-get update -qq || true
-  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++ > /root/gpp.log 2>&1
+  DEBIAN_FRONTEND=noninteractive apt-get install -y -qq g++ > /root/gpp.log 2>&1 || { tail -20 /root/gpp.log; false; }
 fi
+# Some hosts install g++ without the c++ alias that pip builds call (insightface failed this way on 2026-12-01).
+if ! command -v c++ >/dev/null; then
+  GXX=$(command -v g++ || ls /usr/bin/g++-* 2>/dev/null | head -1 || true)
+  [ -n "$GXX" ] && ln -sf "$GXX" /usr/local/bin/c++
+fi
+command -v c++ >/dev/null || { echo "no C++ compiler after apt install"; tail -20 /root/gpp.log 2>/dev/null; false; }
+export CXX=c++ CC=gcc
 
 if [ ! -d /root/LatentSync ]; then
   git clone -q https://github.com/bytedance/LatentSync.git /root/LatentSync

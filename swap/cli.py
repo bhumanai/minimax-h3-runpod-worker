@@ -78,12 +78,15 @@ def bench(spec_path, out_dir, budget):
 
     pod = Pod(out / 'pod')
     rec = None
-    for attempt in range(2):            # a pod stuck pulling its image is replaced once
-        rec = pod.create(spec.get('name', 'swap-bench'), budget)
-        print(f"pod {rec['id']} ({rec['machine']}) at ${rec['costPerHr']}/h, budget ${budget}")
-        if pod.wait_ssh(timeout=900):
+    left = budget
+    for attempt in range(2):            # a pod stuck pulling its image is replaced once, within what is left of the budget
+        rec = create_when_available(pod, spec.get('name', 'swap-bench'), left)
+        print(f"pod {rec['id']} ({rec['machine']}) at ${rec['costPerHr']}/h, budget ${left:.2f}")
+        if pod.wait_ssh(timeout=600):   # healthy pods answer in about 5 minutes
             break
-        print('pod not reachable after 15 min, replacing it:', pod.delete())
+        gone = pod.delete()
+        left = round(left - gone['estimated_usd'], 2)
+        print('pod not reachable after 10 min, replacing it:', gone, f'(${left:.2f} of the budget left)')
     else:
         raise RuntimeError('no reachable pod after two tries')
     try:
@@ -115,6 +118,19 @@ def bench(spec_path, out_dir, budget):
     print(card)
 
 
+def create_when_available(pod, name, budget, wait_s=1800, every_s=90):
+    """RunPod sometimes has no Blackwell GPU free for minutes at a time; wait for one instead of failing."""
+    deadline = time.time() + wait_s
+    while True:
+        try:
+            return pod.create(name, budget)
+        except RuntimeError as e:
+            if 'no Blackwell GPU available' not in str(e) or time.time() + every_s > deadline:
+                raise
+            print(f'no GPU free right now; trying again in {every_s}s', flush=True)
+            time.sleep(every_s)
+
+
 def fetch_profile_assets(pod, combos):
     """Download the model files each (profile, mode) needs (pinned revisions) onto the pod, once, and wait for them."""
     assets = {}
@@ -143,7 +159,7 @@ def run_case(pod, c, packs, packs_dir, uploaded, rec, out):
     job = {'case': c['case'], 'source': uploaded[src], 'start': c.get('start', 0), 'seed': c.get('seed', 20261130),
            'identity': {'name': pk['name'], 'description': pk['description'], 'refs': [f'{jobdir}/refs/{r}' for r in pk['refs']]},
            'out': f'{jobdir}/out', 'gpu_usd_per_hour': rec['costPerHr'], 'profile': c.get('profile', 'base'),
-           'mode': c.get('mode', 'body')}
+           'mode': c.get('mode', 'body'), 'lip_pass': c.get('lip_pass', 'auto')}
     if c.get('duration'):
         job['duration'] = c['duration']
     if c.get('speech'):
@@ -160,7 +176,7 @@ def run_case(pod, c, packs, packs_dir, uploaded, rec, out):
         print(f"case {c['case']} crashed: {str(e)[:300]}")
     local = out / c['case']
     local.mkdir(exist_ok=True)
-    for f in ('manifest.json', 'final.mp4', 'compare.mp4', 'storyboard.jpg'):
+    for f in ('manifest.json', 'final.mp4', 'joined.mp4', 'compare.mp4', 'storyboard.jpg'):
         try:
             pod.get(f'{jobdir}/out/{f}', local / f)
         except subprocess.CalledProcessError:

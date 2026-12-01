@@ -664,7 +664,18 @@ def run(job):
     final = joined
     lipsync = None
     final_reasons = []
+    lip_pass = job.get('lip_pass', 'auto')          # auto: only when the swap model's own lips miss the natural bar
+    h3_sync = syncnet(joined) if speech_wav else None
+    lip_decision = None
     if speech_wav:
+        log('swap model lip sync', h3_sync)
+    if speech_wav and lip_pass == 'auto' and h3_sync is not None and h3_sync >= gates.NATURAL_LIPSYNC:
+        lip_decision = f'skipped: the swap model lips already sync ({h3_sync:.2f} >= {gates.NATURAL_LIPSYNC})'
+        lip_attempts = []
+        shutil.copy(joined, out / 'final.mp4'); final = str(out / 'final.mp4'); lipsync = h3_sync
+        final_reasons += gates.judge_lipsync(lipsync, th)
+    elif speech_wav:
+        lip_decision = 'ran' if lip_pass == 'always' else f'ran: swap model lips at {h3_sync}'
         t = time.time()
         best_ls = None
         lip_attempts = []
@@ -711,6 +722,7 @@ def run(job):
         'source': {'size': [src_w, src_h], 'work': [W, H], 'frames': len(frames), 'shots': a['shots'], 'subject': a['present'],
                    'overlay_frames': int(sum(m.any() for m in a['overlay']))},
         'clean_plate': plate_info, 'lip_attempts': lip_attempts if speech_wav else [],
+        'h3_lipsync': h3_sync, 'lip_pass': lip_decision,
         'windows': report, 'timings': {**timings, 'total_s': round(time.time() - t_start, 1)},
         'gpu_usd': round((time.time() - t_start) / 3600 * float(job.get('gpu_usd_per_hour', 0)), 2),
         'profile': job.get('profile', 'base'), 'mode': mode,
