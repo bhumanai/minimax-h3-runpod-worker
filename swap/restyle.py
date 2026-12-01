@@ -64,8 +64,15 @@ def register(orig_path: pathlib.Path, edit_path: pathlib.Path, out: pathlib.Path
     else:
         Hm = None
     if Hm is None or info.get('inliers', 0) < 12:
-        warp = cv2.resize(edit, (W0, H0), interpolation=cv2.INTER_LANCZOS4)   # same framing assumed
-        info['warped'] = False
+        # A new room leaves too few shared background points; line the face up instead (the person must stay exactly
+        # where they are in the real clip, or frame 0 jumps against the guide's motion).
+        M = face_fit(edit, orig)
+        if M is not None:
+            warp = cv2.warpAffine(edit, M, (W0, H0), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REFLECT_101)
+            info['warped'] = 'face'; info['face_scale'] = round(float(np.hypot(M[0, 0], M[1, 0])), 3)
+        else:
+            warp = cv2.resize(edit, (W0, H0), interpolation=cv2.INTER_LANCZOS4)   # same framing assumed
+            info['warped'] = False
     else:
         warp = cv2.warpPerspective(edit, Hm, (W0, H0), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_REPLICATE)
         info['warped'] = True
@@ -79,12 +86,33 @@ def register(orig_path: pathlib.Path, edit_path: pathlib.Path, out: pathlib.Path
     return info
 
 
+RIGID = [33, 133, 362, 263, 168, 6, 197, 195, 5, 4, 1, 10, 151, 9, 8, 234, 454, 127, 356, 93, 323]
+
+
+def face_fit(src_img, dst_img):
+    """Similarity transform putting src's face where dst's face is (MediaPipe rigid points), or None."""
+    import cv2, mediapipe as mp
+    from .shots import _landmarker
+    lm = _landmarker(video_mode=False)
+    pts = []
+    for img in (src_img, dst_img):
+        r = lm.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=cv2.cvtColor(img, cv2.COLOR_BGR2RGB)))
+        if not r.face_landmarks:
+            return None
+        h, w = img.shape[:2]
+        pts.append(np.float32([[r.face_landmarks[0][k].x * w, r.face_landmarks[0][k].y * h] for k in RIGID]))
+    M, _ = cv2.estimateAffinePartial2D(pts[0], pts[1], method=cv2.LMEDS)
+    return M
+
+
 def blueprint(*, video: str, start: float, look: str, out_dir: pathlib.Path, look_refs: list[str] = ()) -> dict:
     """look: plain words for the new setting/light/outfit. look_refs: pictures to match (e.g. the person's best
     video). Returns {'blueprint', 'source_frame', 'edit', ...}."""
     out_dir = pathlib.Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
     src = frame_at(video, start, out_dir / 'frame0.png')
-    ref_note = (' Match the look of the other picture(s): their setting, light and colour.' if look_refs else '')
+    ref_note = (' The first picture sets the framing: keep his head at exactly the same size and position, and the '
+                'same crop, as in the first picture. The other picture(s) only set the look (setting, light, colour, '
+                'hair and clothing); do not copy their framing or zoom.' if look_refs else '')
     prompt = ('Edit this photo. Keep the same person exactly: same face, same expression, same mouth, same eyes, same '
               'hair, same pose, same hands, same clothing unless told otherwise, same framing, same zoom and camera '
               f'angle. Change only this: {look}.{ref_note} Make it look like a real, unedited phone video frame: '
