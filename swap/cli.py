@@ -104,16 +104,18 @@ def bench(spec_path, out_dir, budget):
     rec = None
     left = budget
     try:
-        for attempt in range(3):        # a pod stuck pulling its image is replaced (twice at most), within what is left of the budget
+        # The pod image is 13 GB; hosts without it cached take 10-16 min to pull it (7 of 17 pods on 2026-12-01). A
+        # replacement starts the pull from zero elsewhere, so wait long and replace only once.
+        for attempt in range(2):
             rec = create_when_available(pod, spec.get('name', 'swap-bench'), left)
             print(f"pod {rec['id']} ({rec['machine']}) at ${rec['costPerHr']}/h, budget ${left:.2f}")
-            if pod.wait_ssh(timeout=600):   # healthy pods answer in about 5 minutes
+            if pod.wait_ssh(timeout=960):
                 break
             gone = pod.delete()
             left = round(left - gone['estimated_usd'], 2)
-            print('pod not reachable after 10 min, replacing it:', gone, f'(${left:.2f} of the budget left)')
+            print('pod not reachable after 16 min, replacing it:', gone, f'(${left:.2f} of the budget left)')
         else:
-            raise RuntimeError('no reachable pod after three tries')
+            raise RuntimeError('no reachable pod after two tries')
     except BaseException:
         if (pod.dir / 'pod.json').exists() and not (pod.dir / 'cleanup.json').exists():
             print('startup failed; deleting the pod:', pod.delete())   # never leave a pod billing after a crash
