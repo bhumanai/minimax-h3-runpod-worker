@@ -547,6 +547,11 @@ def run(job):
     th = gates.thresholds_for(self_sim)
 
     t = time.time(); a = analyse(frames, faces); timings['analyse_s'] = round(time.time() - t, 1)
+    # keep_guide_face: the guide already shows the identity's own real face performance (a real-face paste), so its
+    # mouth stays unblurred and the 'original person still visible' checks do not apply.
+    keep_face = bool(job.get('keep_guide_face'))
+    if keep_face:
+        a['performer'] = None
     plate, plate_info = None, {'used': False}
     union = np.zeros((H, W), np.uint8)
     for m in a['overlay']:
@@ -564,7 +569,7 @@ def run(job):
         log('clean plate', plate_info)
     mode = job.get('mode', 'body')
     md = recipe.MODES[mode]
-    t = time.time(); cleaned = clean(frames, a, blur_skin=md['blur_skin'], plate=plate); timings['clean_s'] = round(time.time() - t, 1)
+    t = time.time(); cleaned = clean(frames, a, blur_mouth=not keep_face, blur_skin=md['blur_skin'], plate=plate); timings['clean_s'] = round(time.time() - t, 1)
     items = windows.plan(a['shots'], a['present'])
     storyboard(frames, cleaned, a, items, out / 'storyboard.jpg')
     erased = any(m.any() for m in a['overlay'])
@@ -606,7 +611,7 @@ def run(job):
         trigger = recipe.PROFILES[job.get('profile', 'base')]['trigger']
         if mode == 'head':
             prompt = build_head_prompt(description=ident['description'], continuity_ref=len(refs) > len(ref_names),
-                                       new_speech=bool(sp), erased_overlays=erased, blurred_mouth=True, trigger=trigger)
+                                       new_speech=bool(sp), erased_overlays=erased, blurred_mouth=not keep_face, trigger=trigger)
         else:
             prompt = build_prompt(description=ident['description'], n_identity_refs=len(ref_names),
                                   continuity_ref=len(refs) > len(ref_names), new_speech=bool(sp), erased_overlays=erased,
@@ -725,7 +730,7 @@ def run(job):
         'h3_lipsync': h3_sync, 'lip_pass': lip_decision,
         'windows': report, 'timings': {**timings, 'total_s': round(time.time() - t_start, 1)},
         'gpu_usd': round((time.time() - t_start) / 3600 * float(job.get('gpu_usd_per_hour', 0)), 2),
-        'profile': job.get('profile', 'base'), 'mode': mode,
+        'profile': job.get('profile', 'base'), 'mode': mode, 'keep_guide_face': keep_face,
         'recipe': {'comfyui': recipe.COMFYUI_COMMIT, 'unet': recipe.PROFILES[job.get('profile', 'base')]['unet'], 'swap_lora': md['lora'],
                    'scheduler': md['scheduler'],
                    'turbo_lora': recipe.TURBO_LORA, 'steps': recipe.STEPS, 'latentsync': recipe.LATENTSYNC_COMMIT},

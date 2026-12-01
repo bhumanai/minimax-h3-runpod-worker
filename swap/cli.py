@@ -177,7 +177,8 @@ def run_case(pod, c, packs, packs_dir, uploaded, rec, out):
     job = {'case': c['case'], 'source': uploaded[src], 'start': c.get('start', 0), 'seed': c.get('seed', 20261130),
            'identity': {'name': pk['name'], 'description': pk['description'], 'refs': [f'{jobdir}/refs/{r}' for r in pk['refs']]},
            'out': f'{jobdir}/out', 'gpu_usd_per_hour': rec['costPerHr'], 'profile': c.get('profile', 'base'),
-           'mode': c.get('mode', 'body'), 'lip_pass': c.get('lip_pass', 'auto')}
+           'mode': c.get('mode', 'body'), 'lip_pass': c.get('lip_pass', 'auto'),
+           'keep_guide_face': bool(c.get('keep_guide_face'))}
     if c.get('duration'):
         job['duration'] = c['duration']
     if c.get('speech'):
