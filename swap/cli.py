@@ -67,6 +67,12 @@ def bench(spec_path, out_dir, budget):
     packs_dir = pathlib.Path(spec.get('packs', out / 'packs'))
     packs = {n: ensure_pack(n, s, packs_dir) for n, s in spec['identities'].items()}
     for c in spec['cases']:
+        if c.get('look') and not c.get('blueprint'):   # restyle (a reviewed blueprint can be passed in): keep the person's real performance, change the setting/light/outfit
+            from . import restyle
+            m = restyle.blueprint(video=c['source'], start=float(c.get('start', 0)), look=c['look'],
+                                  out_dir=out / f"{c['case']}-look", look_refs=c.get('look_refs', []))
+            c['blueprint'] = m['blueprint']
+            print(f"{c['case']}: first frame restyled ({m['model']}, ${m.get('cost')})")
         if c.get('voice'):               # voice first: the person's real recording leads, the carrier is cut to fit it
             from . import rhythm
             r = rhythm.fit_video_to_voice(carrier=c['source'], voice=c['voice'], out_dir=out / f"{c['case']}-voice",
@@ -184,6 +190,9 @@ def run_case(pod, c, packs, packs_dir, uploaded, rec, out):
            'out': f'{jobdir}/out', 'gpu_usd_per_hour': rec['costPerHr'], 'profile': c.get('profile', 'base'),
            'mode': c.get('mode', 'body'), 'lip_pass': c.get('lip_pass', 'auto'),
            'keep_guide_face': bool(c.get('keep_guide_face'))}
+    if c.get('blueprint'):
+        bp = f'{jobdir}/blueprint.png'; pod.put(c['blueprint'], bp)
+        job['blueprint'], job['look'] = bp, c['look']
     if c.get('duration'):
         job['duration'] = c['duration']
     if c.get('speech'):

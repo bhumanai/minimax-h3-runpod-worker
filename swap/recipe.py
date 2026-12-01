@@ -53,15 +53,27 @@ PROFILES = {
 HEAD_SWAP_LORA = 'minimax_h3_head_swap_v1.0_r32.safetensors'
 PROFILE_ASSETS[HEAD_SWAP_LORA] = ('https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI/resolve/'
                                   '5a2770de134c2f006790dddcb9ecaad3d88836f2/loras/' + HEAD_SWAP_LORA, 'loras')
+# 'restyle': keep the person's whole real performance (face, hands, timing, voice) and change only the setting, light
+# or outfit. An image model edits the first frame (the blueprint); the first-frame-propagate VFX Edit add-on carries
+# that look through the clip. Settings are the ones that worked for the food swaps (2026-11-30).
+FFP_LORA = 'minimax_h3_vfx_edit_v1.0_r128_ffp.safetensors'
+TAOMATE_LORA = 'minimax_h3_taomate_3step_lora_avg_rank_19_bf16.safetensors'
+PROFILE_ASSETS[FFP_LORA] = ('https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI/resolve/'
+                            '5a2770de134c2f006790dddcb9ecaad3d88836f2/loras/' + FFP_LORA, 'loras')
+PROFILE_ASSETS[TAOMATE_LORA] = ('https://huggingface.co/Kijai/MiniMax-H3_comfy/resolve/'
+                                'fbf3495813247e00cd86570d4238da68dbd8f93e/loras/' + TAOMATE_LORA, 'loras')
 MODES = {
     'body': {'lora': SWAP_LORA, 'scheduler': 'simple', 'max_refs': None, 'blur_skin': True},
     'head': {'lora': HEAD_SWAP_LORA, 'scheduler': 'beta', 'max_refs': 1, 'blur_skin': False},
+    'restyle': {'lora': FFP_LORA, 'scheduler': 'sgm_uniform', 'sampler': 'dpmpp_sde_gpu', 'steps': 6,
+                'turbo': [(TAOMATE_LORA, 1.0)], 'max_refs': 1, 'blur_skin': False},
 }
 
 
 def profile_assets(profile: str, mode: str = 'body') -> dict:
     p = PROFILES[profile]
-    names = [p['unet']] + [n for n, _ in p['loras']] + [MODES[mode]['lora']]
+    loras = MODES[mode].get('turbo') or p['loras']
+    names = [p['unet']] + [n for n, _ in loras] + [MODES[mode]['lora']]
     return {n: PROFILE_ASSETS[n] for n in names if n in PROFILE_ASSETS}
 
 
@@ -114,8 +126,8 @@ def build_graph(*, prompt: str, refs: list[str], guide: str, speech: str | None,
             'image': ['3', 0], 'frame_idx': 0}},
         '10': {'class_type': 'CFGGuider', 'inputs': {'model': ['32', 0], 'positive': ['20', 0], 'negative': ['20', 0], 'cfg': 1.0}},
         '11': {'class_type': 'RandomNoise', 'inputs': {'noise_seed': int(seed)}},
-        '12': {'class_type': 'KSamplerSelect', 'inputs': {'sampler_name': 'euler'}},
-        '13': {'class_type': 'BasicScheduler', 'inputs': {'model': ['32', 0], 'scheduler': md['scheduler'], 'steps': STEPS, 'denoise': 1.0}},
+        '12': {'class_type': 'KSamplerSelect', 'inputs': {'sampler_name': md.get('sampler', 'euler')}},
+        '13': {'class_type': 'BasicScheduler', 'inputs': {'model': ['32', 0], 'scheduler': md['scheduler'], 'steps': md.get('steps', STEPS), 'denoise': 1.0}},
         '14': {'class_type': 'SamplerCustomAdvanced', 'inputs': {
             'noise': ['11', 0], 'guider': ['10', 0], 'sampler': ['12', 0], 'sigmas': ['13', 0], 'latent_image': ['33', 0]}},
         '15': {'class_type': 'VAEDecode', 'inputs': {'samples': ['14', 0], 'vae': ['4', 0]}},
@@ -123,7 +135,7 @@ def build_graph(*, prompt: str, refs: list[str], guide: str, speech: str | None,
         '18': {'class_type': 'SaveVideo', 'inputs': {'video': ['17', 0], 'filename_prefix': prefix, 'format': 'auto'}},
     }
     prev = ['6', 0]                        # profile add-ons first, then the swap add-on
-    for k, (name, strength) in enumerate(prof['loras']):
+    for k, (name, strength) in enumerate(md.get('turbo') or prof['loras']):
         nid = str(30 + k) if k == 0 else str(34 + k)
         g[nid] = {'class_type': 'LoraLoaderModelOnly', 'inputs': {'model': prev, 'lora_name': name, 'strength_model': float(strength)}}
         prev = [nid, 0]

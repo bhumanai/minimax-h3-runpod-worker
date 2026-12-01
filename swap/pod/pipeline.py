@@ -549,7 +549,7 @@ def run(job):
     t = time.time(); a = analyse(frames, faces); timings['analyse_s'] = round(time.time() - t, 1)
     # keep_guide_face: the guide already shows the identity's own real face performance (a real-face paste), so its
     # mouth stays unblurred and the 'original person still visible' checks do not apply.
-    keep_face = bool(job.get('keep_guide_face'))
+    keep_face = bool(job.get('keep_guide_face')) or job.get('mode') == 'restyle'   # restyle: the guide IS the person
     if keep_face:
         a['performer'] = None
     plate, plate_info = None, {'used': False}
@@ -582,8 +582,10 @@ def run(job):
 
     tag = f"{job['case']}-{uuid.uuid4().hex[:6]}"
     ref_names = []
-    model_refs = ident['refs'][:md['max_refs']] if md['max_refs'] else ident['refs']   # likeness still scores all refs
-    for k, p in enumerate(model_refs):
+    restyle = mode == 'restyle'
+    blueprint = cv2.resize(cv2.imread(job['blueprint']), (W, H), interpolation=cv2.INTER_AREA) if restyle else None
+    model_refs = [] if restyle else (ident['refs'][:md['max_refs']] if md['max_refs'] else ident['refs'])
+    for k, p in enumerate(model_refs):   # likeness still scores all identity refs
         name = f'{tag}-ref{k}.png'; cv2.imwrite(str(COMFY_IN / name), cutout_ref(cv2.imread(p))); ref_names.append(name)
         shutil.copy(COMFY_IN / name, out / f'ref{k}-cutout.png')
 
@@ -594,6 +596,10 @@ def run(job):
             prev = None
             continue
         clip = cleaned[item.start:item.end] + [cleaned[item.end - 1]] * item.padding
+        if restyle:   # first-frame propagate: frame 0 of each window carries the new look
+            first = blueprint if prev is None else prev[1][item.start - prev[0].start]
+            clip = [first] + clip[1:]
+            cv2.imwrite(str(COMFY_IN / f'{tag}-w{wi}-look.png'), first)
         sec = item.length / recipe.FPS
         guide_name = f'{tag}-w{wi}.mp4'
         audio_src = None
@@ -602,14 +608,17 @@ def run(job):
         else:
             sp = None; audio_src = str(out / f'w{wi}-orig.wav'); audio_slice(orig_wav, item.start / recipe.FPS, sec, audio_src)
         write_video(clip, str(COMFY_IN / guide_name), audio=audio_src, crf=12)
-        refs = list(ref_names)
-        if prev is not None and prev[0].shot == item.shot:
+        refs = [f'{tag}-w{wi}-look.png'] if restyle else list(ref_names)
+        if not restyle and prev is not None and prev[0].shot == item.shot:
             pw, pframes = prev
             cont = f'{tag}-w{wi}-cont.png'
             cv2.imwrite(str(COMFY_IN / cont), pframes[item.start - pw.start])
             refs.append(cont)
         trigger = recipe.PROFILES[job.get('profile', 'base')]['trigger']
-        if mode == 'head':
+        if restyle:
+            from swap.restyle import vfx_prompt
+            prompt = vfx_prompt(job['look'])
+        elif mode == 'head':
             prompt = build_head_prompt(description=ident['description'], continuity_ref=len(refs) > len(ref_names),
                                        new_speech=bool(sp), erased_overlays=erased, blurred_mouth=not keep_face, trigger=trigger)
         else:
@@ -629,7 +638,7 @@ def run(job):
                 attempts.append({'seed': seed, 'strength': at.swap_strength, 'error': str(e)[:300]}); log('render failed', e)
                 continue
             outf = read_frames(str(path), 0, item.length / recipe.FPS + 1, W, H)[:item.end - item.start]
-            sc = score_frames(outf, faces, target, a['performer'], guide=cleaned[item.start:item.end],
+            sc = score_frames(outf, faces, target, a['performer'], guide=None if restyle else cleaned[item.start:item.end],
                               person=a['main_person'][item.start:item.end])
             ok = gates.judge_window(sc, th)
             rec = {'seed': seed, 'strength': at.swap_strength, 'render_s': round(secs), 'likeness': round(sc.mean_target, 3),
@@ -709,6 +718,9 @@ def run(job):
         final_reasons += gates.judge_lipsync(lipsync, th)
     else:
         shutil.copy(joined, out / 'final.mp4'); final = str(out / 'final.mp4')
+        if mode == 'restyle':          # the person's own audio: report how well the redrawn mouth still matches it
+            lipsync = syncnet(final)
+            final_reasons += gates.judge_lipsync(lipsync, th)
     ff = read_frames(final, 0, 600, W, H)
     fs = score_frames(ff, faces, target, a['performer'], step=4)
     leftover = leftover_overlays(ff, union, faces)

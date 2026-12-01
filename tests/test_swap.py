@@ -228,6 +228,27 @@ class PodPlacementTest(unittest.TestCase):
 
 
 
+
+class RestyleModeTest(unittest.TestCase):
+    def test_restyle_uses_the_first_frame_propagate_recipe(self):
+        g = recipe.build_graph(prompt='vfx_edit: x <Picture 1>', refs=['look.png'], guide='g.mp4', speech=None, width=704,
+                               height=1280, length=124, seed=1, mode='restyle')
+        self.assertEqual(g['31']['inputs']['lora_name'], recipe.FFP_LORA)
+        self.assertEqual(g['30']['inputs']['lora_name'], recipe.TAOMATE_LORA)     # its own speed add-on, not DMD
+        self.assertEqual((g['12']['inputs']['sampler_name'], g['13']['inputs']['scheduler'], g['13']['inputs']['steps']),
+                         ('dpmpp_sde_gpu', 'sgm_uniform', 6))
+        self.assertEqual(g['20']['inputs']['audio'], ['3', 1])                    # the person's own audio stays
+        assets = recipe.profile_assets('base', 'restyle')
+        self.assertIn(recipe.FFP_LORA, assets); self.assertIn(recipe.TAOMATE_LORA, assets)
+
+    def test_vfx_prompt_keeps_the_performance(self):
+        from swap.restyle import vfx_prompt
+        p = vfx_prompt('a bright apartment')
+        self.assertTrue(p.startswith('vfx_edit: a bright apartment'))
+        for part in ('hand gestures', 'mouth movements', '<Picture 1>'):
+            self.assertIn(part, p)
+
+
 class RunPodApiTest(unittest.TestCase):
     def test_reads_retry_a_dropped_connection_but_pod_creation_does_not(self):
         import http.client, io, json as js, unittest.mock as um
