@@ -36,10 +36,11 @@ def log(*a):
 
 # ---------- media io ----------
 def probe(path):
-    out = subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-                          'stream=width,height:format=duration', '-of', 'json', path], capture_output=True, text=True).stdout
-    d = json.loads(out)
-    return d['streams'][0]['width'], d['streams'][0]['height'], float(d['format']['duration'])
+    from swap.media import display_size        # displayed size: phone clips carry a rotation tag
+    out = subprocess.run(['ffprobe', '-v', 'error', '-show_entries', 'format=duration', '-of', 'json', path],
+                         capture_output=True, text=True).stdout
+    w, h = display_size(path)
+    return w, h, float(json.loads(out)['format']['duration'])
 
 
 def read_frames(path, start, dur, W, H, fps=recipe.FPS):

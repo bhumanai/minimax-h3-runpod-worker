@@ -135,8 +135,9 @@ def mouth_motion(video: str, start: float, dur: float, model_dir: pathlib.Path):
     if not model.exists():
         model_dir.mkdir(parents=True, exist_ok=True)
         urllib.request.urlretrieve(MP_MODEL_URL, model)
-    info = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries', 'stream=width,height',
-                                      '-of', 'json', video], capture_output=True, text=True).stdout)['streams'][0]
+    from .media import display_size
+    vw, vh = display_size(video)
+    info = {'width': vw, 'height': vh}
     w = 480; h = int(round(info['height'] * w / info['width'] / 2) * 2)
     p = subprocess.Popen(['ffmpeg', '-v', 'error', '-ss', f'{start:.3f}', '-t', f'{dur:.3f}', '-i', video, '-vf',
                           f'fps={FPS},scale={w}:{h}', '-f', 'rawvideo', '-pix_fmt', 'rgb24', '-'], stdout=subprocess.PIPE)

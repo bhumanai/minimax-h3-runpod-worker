@@ -249,6 +249,16 @@ class RestyleModeTest(unittest.TestCase):
             self.assertIn(part, p)
 
 
+
+class MediaTest(unittest.TestCase):
+    def test_portrait_phone_clip_with_rotation_tag(self):
+        from swap.media import parse_size
+        self.assertEqual(parse_size({'streams': [{'width': 3840, 'height': 2160, 'side_data_list': [{'rotation': -90}]}]}), (2160, 3840))
+        self.assertEqual(parse_size({'streams': [{'width': 1920, 'height': 1080, 'tags': {'rotate': '90'}}]}), (1080, 1920))
+        self.assertEqual(parse_size({'streams': [{'width': 1080, 'height': 1920}]}), (1080, 1920))
+        self.assertEqual(parse_size({'streams': [{'width': 1920, 'height': 1080, 'side_data_list': [{'rotation': 180}]}]}), (1920, 1080))
+
+
 class RunPodApiTest(unittest.TestCase):
     def test_reads_retry_a_dropped_connection_but_pod_creation_does_not(self):
         import http.client, io, json as js, unittest.mock as um

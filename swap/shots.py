@@ -31,9 +31,8 @@ def _landmarker(video_mode=True):
 
 
 def size_of(video):
-    info = json.loads(subprocess.run(['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
-                                      'stream=width,height', '-of', 'json', video], capture_output=True, text=True).stdout)
-    return info['streams'][0]['width'], info['streams'][0]['height']
+    from .media import display_size
+    return display_size(video)
 
 
 def track(video: str, fps: int = 30, width: int = 480, cache: pathlib.Path | None = None, mirror: bool = False) -> dict:
