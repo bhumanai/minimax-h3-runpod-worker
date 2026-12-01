@@ -415,3 +415,100 @@ def check_existing(video: str, speech: str, start: float, model_dir: pathlib.Pat
     on = speech_on(a, 16000)
     _, talk = mouth_motion(video, 0.0, start + len(on) * 0.01 + 0.5, model_dir)
     return timing_match(on, talk, start)
+
+
+# ---------- voice first: the person's real recording leads, the carrier footage is fitted to it ----------
+
+MIN_CUT_PAUSE = 0.25          # a jump cut may only land in a real pause of the voice this long
+
+
+def voice_groups(words: list[Word], on, t0: float, t1: float, max_group: float, min_pause=MIN_CUT_PAUSE):
+    """Split the recording [t0, t1] into pieces that each become one continuous carrier shot. Cuts land in the middle
+    of real pauses (jump cuts on breaths look native in reels); a piece longer than max_group is split at its
+    longest pause."""
+    ws = [w for w in words if w.start >= t0 - 0.05 and w.end <= t1 + 0.05]
+    cuts = []                                       # (time, pause length)
+    for a, b in zip(ws, ws[1:]):
+        i, j = int((a.end - 0.15) / 0.01), int((b.start + 0.15) / 0.01)
+        run = best = best_end = 0
+        for k in range(max(0, i), min(len(on), j)):
+            run = run + 1 if not on[k] else 0
+            if run > best:
+                best, best_end = run, k
+        if best * 0.01 >= 0.1:
+            cuts.append((round((best_end - best / 2) * 0.01, 2), best * 0.01))
+    bounds = [t0, t1]
+    for t, p in sorted(cuts, key=lambda c: -c[1]):  # longest pauses first, until every piece fits
+        if p < min_pause and all(b - a <= max_group for a, b in zip(bounds, bounds[1:])):
+            break
+        if p >= min_pause or any(a < t < b and b - a > max_group for a, b in zip(bounds, bounds[1:])):
+            bounds = sorted(bounds + [t])
+    pieces = list(zip(bounds, bounds[1:]))
+    if any(b - a > max_group for a, b in pieces):
+        raise RuntimeError('a stretch of the recording has no pause to cut at and is longer than one render window')
+    return pieces
+
+
+def fit_video_to_voice(*, carrier: str, voice: str, out_dir: pathlib.Path, voice_start: float = 0.0,
+                       voice_end: float | None = None, carrier_transcript: str | None = None,
+                       voice_transcript: str | None = None, max_group: float = 5.1, lead: float = 0.08,
+                       model_dir: pathlib.Path | None = None) -> dict:
+    """Pick on-camera talking stretches of the carrier for each piece of the person's real recording and join
+    them into one guide video (the voice is never changed). Returns {'guide', 'speech', 'duration', 'report'}."""
+    out_dir = pathlib.Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
+    model_dir = model_dir or pathlib.Path.home() / '.cache/bhuman-swap'
+    vwords = transcribe(voice, pathlib.Path(voice_transcript) if voice_transcript else out_dir / 'voice-transcript.json')
+    if voice_end is None:
+        voice_end = vwords[-1].end + 0.3
+    von_all = loudness(voice, 0.0, voice_end + 0.5)
+    pieces = voice_groups(vwords, von_all, voice_start, voice_end, max_group)
+
+    cwords = transcribe(carrier, pathlib.Path(carrier_transcript) if carrier_transcript else out_dir / 'carrier-transcript.json')
+    c_end = cwords[-1].end + 0.5
+    _, talk = mouth_motion(carrier, 0.0, c_end, model_dir)
+    con = loudness(carrier, 0.0, c_end)
+    cphr = phrases_of(cwords, talk, con, 0.0)
+    starts = sorted({round(max(0.0, p.start - lead), 2) for p in cphr if p.on_camera})
+
+    used, spans, prev_end = [], [], None
+    for a, b in pieces:
+        d = b - a
+        v_on = von_all[int(a / 0.01):int(b / 0.01)]
+        options = list(starts) + ([prev_end] if prev_end is not None else [])
+        best = None
+        for s in options:
+            if s + d > c_end or any(s < u1 and s + d > u0 for u0, u1 in used):
+                continue                              # never show the same footage twice
+            m = timing_match(v_on, talk, s)
+            score = m['talk_overlap'] + 0.3 * m['quiet_kept'] + (0.05 if s == prev_end else 0.0)
+            if best is None or score > best[0]:
+                best = (score, s, m)
+        if best is None:
+            raise RuntimeError('the carrier has no unused on-camera talking stretch long enough for this recording')
+        _, s, m = best
+        used.append((s, s + d)); prev_end = round(s + d, 2)
+        spans.append({'voice': [round(a, 2), round(b, 2)], 'carrier': [round(s, 2), round(s + d, 2)],
+                      'words': ' '.join(w.text for w in vwords if a <= w.start < b), **m})
+
+    parts = []
+    for k, sp in enumerate(spans):
+        part = out_dir / f'part{k}.mp4'
+        s0, s1 = sp['carrier']
+        subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', f'{s0:.3f}', '-t', f'{s1 - s0:.3f}', '-i', carrier, '-an',
+                        '-vf', 'fps=30', '-c:v', 'libx264', '-crf', '12', '-pix_fmt', 'yuv420p', str(part)], check=True)
+        parts.append(part)
+    listing = out_dir / 'parts.txt'
+    listing.write_text(''.join(f"file '{p.name}'\n" for p in parts))
+    guide = out_dir / 'carrier-fitted.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-f', 'concat', '-safe', '0', '-i', str(listing), '-c', 'copy',
+                    str(guide)], check=True, cwd=out_dir)
+    speech = out_dir / 'voice.wav'
+    subprocess.run(['ffmpeg', '-v', 'error', '-y', '-ss', f'{voice_start:.3f}', '-t', f'{voice_end - voice_start:.3f}',
+                    '-i', voice, '-vn', '-ac', '1', '-ar', '44100', str(speech)], check=True)
+    # Whole-clip check on the joined guide: does the real voice land while the carrier visibly talks?
+    _, gtalk = mouth_motion(str(guide), 0.0, voice_end - voice_start + 0.2, model_dir)
+    match = timing_match(von_all[int(voice_start / 0.01):int(voice_end / 0.01)], gtalk, 0.0)
+    report = {'voice': str(voice), 'voice_window': [round(voice_start, 2), round(voice_end, 2)], 'carrier': str(carrier),
+              'cuts': len(spans) - 1, 'spans': spans, **match}
+    (out_dir / 'voice-first.json').write_text(json.dumps(report, indent=2))
+    return {'guide': str(guide), 'speech': str(speech), 'duration': round(voice_end - voice_start, 2), 'report': report}

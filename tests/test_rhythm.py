@@ -67,5 +67,33 @@ class RhythmTest(unittest.TestCase):
         self.assertAlmostEqual(spans[1][0], 1.0); self.assertAlmostEqual(spans[1][1], 1.4)
 
 
+class VoiceFirstTest(unittest.TestCase):
+    def on_with_pauses(self, total, pauses):
+        on = np.ones(int(total / 0.01), bool)
+        for a, b in pauses:
+            on[int(a / 0.01):int(b / 0.01)] = False
+        return on
+
+    def test_cuts_land_in_real_pauses_and_pieces_fit_a_window(self):
+        ws = words([('So', 0.0, 0.4), ('welcome.', 0.4, 1.5), ('I', 2.0, 2.2), ('paint', 2.2, 2.8), ('oils.', 2.8, 4.0),
+                    ('Prints', 4.2, 4.8), ('are', 4.8, 5.0), ('up.', 5.0, 6.0)])
+        on = self.on_with_pauses(7.0, [(1.5, 2.0), (4.0, 4.2)])     # a 0.5 s pause and a short 0.2 s one
+        pieces = rhythm.voice_groups(ws, on, 0.0, 6.0, max_group=5.1)
+        self.assertEqual(len(pieces), 2)
+        self.assertTrue(1.5 <= pieces[0][1] <= 2.0)                    # the cut is inside the long pause
+        self.assertEqual(pieces[0][0], 0.0); self.assertEqual(pieces[-1][1], 6.0)
+
+    def test_a_long_piece_is_split_at_its_longest_short_pause(self):
+        ws = words([('a', 0.0, 2.9), ('b.', 3.05, 6.0), ('c', 6.12, 9.0)])
+        on = self.on_with_pauses(10.0, [(2.9, 3.05), (6.0, 6.12)])
+        pieces = rhythm.voice_groups(ws, on, 0.0, 9.0, max_group=5.1)
+        self.assertTrue(all(b - a <= 5.1 for a, b in pieces))
+
+    def test_no_pause_and_too_long_fails_clearly(self):
+        ws = words([('a', 0.0, 3.0), ('b', 3.0, 7.0)])
+        with self.assertRaises(RuntimeError):
+            rhythm.voice_groups(ws, np.ones(800, bool), 0.0, 7.0, max_group=5.1)
+
+
 if __name__ == '__main__':
     unittest.main()

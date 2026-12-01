@@ -67,7 +67,15 @@ def bench(spec_path, out_dir, budget):
     packs_dir = pathlib.Path(spec.get('packs', out / 'packs'))
     packs = {n: ensure_pack(n, s, packs_dir) for n, s in spec['identities'].items()}
     for c in spec['cases']:
-        if c.get('fit_speech'):          # place and pace the new line on the carrier's own on-camera talking
+        if c.get('voice'):               # voice first: the person's real recording leads, the carrier is cut to fit it
+            from . import rhythm
+            r = rhythm.fit_video_to_voice(carrier=c['source'], voice=c['voice'], out_dir=out / f"{c['case']}-voice",
+                                          voice_start=float(c.get('voice_start', 0)), voice_end=c.get('voice_end'),
+                                          carrier_transcript=c.get('transcript'), voice_transcript=c.get('voice_transcript'))
+            c['carrier'], c['source'], c['start'], c['duration'], c['speech'] = c['source'], r['guide'], 0, r['duration'], r['speech']
+            print(f"{c['case']}: carrier cut to the voice in {r['report']['cuts'] + 1} piece(s), "
+                  f"talk overlap {r['report']['talk_overlap']:.0%}")
+        elif c.get('fit_speech'):          # place and pace the new line on the carrier's own on-camera talking
             from . import rhythm
             voice = packs[c['identity']].get('voice_id')
             if not voice or not c.get('speech_text'):
@@ -209,6 +217,8 @@ def scorecard(spec, out):
         ws = [w for w in m['windows'] if w['type'] == 'window']
         tries = ', '.join(str(len(w['attempts'])) for w in ws)
         rj = out / f"{c['case']}-rhythm" / 'rhythm.json'
+        if not rj.exists():
+            rj = out / f"{c['case']}-voice" / 'voice-first.json'
         if rj.exists():                  # speech fitted to the carrier's talking: did it land while they talk?
             rr = json.loads(rj.read_text())
             m['reasons'] = m['reasons'] + [f"talk overlap {rr['talk_overlap']:.0%}"]
