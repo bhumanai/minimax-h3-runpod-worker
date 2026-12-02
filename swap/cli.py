@@ -61,7 +61,8 @@ def wait_for(pod, check_cmd, ok_marker, fail_markers=('Traceback', 'Error:', 'er
     raise TimeoutError(f'waited {timeout}s for {ok_marker}')
 
 
-def bench(spec_path, out_dir, budget):
+def bench(spec_path, out_dir, budget, where=None):
+    where = where or {}
     spec = json.loads(pathlib.Path(spec_path).read_text())
     out = pathlib.Path(out_dir); out.mkdir(parents=True, exist_ok=True)
     packs_dir = pathlib.Path(spec.get('packs', out / 'packs'))
@@ -114,7 +115,7 @@ def bench(spec_path, out_dir, budget):
         # The pod image is 13 GB; hosts without it cached take 10-16 min to pull it (7 of 17 pods on 2026-12-01). A
         # replacement starts the pull from zero elsewhere, so wait long and replace only once.
         for attempt in range(2):
-            rec = create_when_available(pod, spec.get('name', 'swap-bench'), left)
+            rec = create_when_available(pod, spec.get('name', 'swap-bench'), left, **where)
             print(f"pod {rec['id']} ({rec['machine']}) at ${rec['costPerHr']}/h, budget ${left:.2f}")
             if pod.wait_ssh(timeout=960):
                 break
@@ -156,12 +157,12 @@ def bench(spec_path, out_dir, budget):
     print(card)
 
 
-def create_when_available(pod, name, budget, wait_s=1800, every_s=90):
+def create_when_available(pod, name, budget, wait_s=1800, every_s=90, **where):
     """RunPod sometimes has no Blackwell GPU free for minutes at a time; wait for one instead of failing."""
     deadline = time.time() + wait_s
     while True:
         try:
-            return pod.create(name, budget)
+            return pod.create(name, budget, **where)
         except RuntimeError as e:
             if 'no Blackwell GPU available' not in str(e) or time.time() + every_s > deadline:
                 raise
@@ -264,6 +265,9 @@ def main():
     i = sub.add_parser('identity'); i.add_argument('--name', required=True); i.add_argument('--video'); i.add_argument('--photos', nargs='*', default=[])
     i.add_argument('--skip', type=float, default=0); i.add_argument('--voice-id'); i.add_argument('--description'); i.add_argument('--packs', default='packs')
     b = sub.add_parser('bench'); b.add_argument('--spec', required=True); b.add_argument('--out', required=True); b.add_argument('--budget', type=float, default=8.0)
+    b.add_argument('--gpu', action='append', help='RunPod GPU type id(s), in order of preference')
+    b.add_argument('--cloud', choices=['SECURE', 'COMMUNITY'])
+    b.add_argument('--max-rate', type=float, help='hourly ceiling (default 3.0)')
     j = sub.add_parser('judge'); j.add_argument('--a', required=True); j.add_argument('--b', required=True); j.add_argument('--frames', type=int, default=4)
     a = ap.parse_args()
     if a.cmd == 'judge':
@@ -274,7 +278,8 @@ def main():
         print(json.dumps(identity_mod.build(a.name, pathlib.Path(a.packs), video=a.video, photos=a.photos, description=a.description,
                                             voice_id=a.voice_id, skip_seconds=a.skip), indent=2))
     else:
-        bench(a.spec, a.out, a.budget)
+        where = {k: v for k, v in (('gpus', a.gpu), ('cloud', a.cloud), ('max_rate', a.max_rate)) if v}
+        bench(a.spec, a.out, a.budget, where)
 
 
 if __name__ == '__main__':

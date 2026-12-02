@@ -67,11 +67,12 @@ def startup_script() -> str:
     return STARTUP.replace('__COMMIT__', recipe.COMFYUI_COMMIT).replace('__LORAS__', loras)
 
 
-def gpu_price(gpu):
-    """RunPod's secure-cloud hourly price for one GPU of this type, or None if it does not say."""
+def gpu_price(gpu, cloud='SECURE'):
+    """RunPod's hourly price for one GPU of this type in the given cloud, or None if it does not say."""
     try:
-        d = gql('query($id: String) { gpuTypes(input: {id: $id}) { securePrice } }', {'id': gpu})['gpuTypes']
-        return float(d[0]['securePrice']) if d and d[0].get('securePrice') else None
+        field = 'securePrice' if cloud == 'SECURE' else 'communityPrice'
+        d = gql('query($id: String) { gpuTypes(input: {id: $id}) { %s } }' % field, {'id': gpu})['gpuTypes']
+        return float(d[0][field]) if d and d[0].get(field) else None
     except Exception:
         return None
 
@@ -100,20 +101,21 @@ class Pod:
     def rec(self):
         return json.loads((self.dir / 'pod.json').read_text())
 
-    def create(self, name: str, budget_usd: float, max_rate: float = MAX_RATE):
+    def create(self, name: str, budget_usd: float, max_rate: float = MAX_RATE, gpus=None, cloud: str = 'SECURE'):
+        gpus = tuple(gpus or GPUS)
         if (self.dir / 'pod.json').exists() and not (self.dir / 'cleanup.json').exists():
             raise RuntimeError('a pod is already recorded here; delete it first')
         for f in ('pod.json', 'cleanup.json', 'connection.json', 'known_hosts'):
             (self.dir / f).unlink(missing_ok=True)
         args = 'bash -c "echo ' + base64.b64encode(startup_script().encode()).decode() + ' | base64 -d | bash"'
-        inp = {'cloudType': 'SECURE', 'gpuCount': 1, 'gpuTypeId': GPUS[0], 'name': name, 'imageName': recipe.BASE_IMAGE,
+        inp = {'cloudType': cloud, 'gpuCount': 1, 'gpuTypeId': gpus[0], 'name': name, 'imageName': recipe.BASE_IMAGE,
                'dockerArgs': args, 'containerDiskInGb': 160, 'volumeInGb': 0, 'ports': '22/tcp', 'supportPublicIp': True,
                'minMemoryInGb': 64, 'minVcpuCount': 8,
                'env': [{'key': 'PUBLIC_KEY', 'value': SSH_KEY.with_suffix('.pub').read_text().strip()},
                        {'key': 'MINIMAX_H3_LICENSE_ACCEPTED', 'value': '1'}]}
         d, errors = None, []
-        for gpu in GPUS:
-            price = gpu_price(gpu)
+        for gpu in gpus:
+            price = gpu_price(gpu, cloud)
             if price is not None and (price * 0.25 > budget_usd or price > max_rate):   # checked before deploying
                 errors.append(f'{gpu}: ${price}/h is too much for a ${budget_usd} budget' if price * 0.25 > budget_usd
                               else f'{gpu}: ${price}/h is above the ${max_rate}/h ceiling')
