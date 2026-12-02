@@ -231,15 +231,21 @@ class PodPlacementTest(unittest.TestCase):
 
 class RestyleModeTest(unittest.TestCase):
     def test_restyle_uses_the_first_frame_propagate_recipe(self):
-        g = recipe.build_graph(prompt='vfx_edit: x <Picture 1>', refs=['look.png'], guide='g.mp4', speech=None, width=704,
-                               height=1280, length=124, seed=1, mode='restyle')
+        kw = dict(prompt='vfx_edit: x <Picture 1>', refs=['look.png'], guide='g.mp4', speech=None, width=704,
+                  height=1280, length=124, seed=1)
+        g = recipe.build_graph(**kw, mode='restyle')                 # full quality: no speed add-on, no sigma shift
         self.assertEqual(g['31']['inputs']['lora_name'], recipe.FFP_LORA)
-        self.assertEqual(g['30']['inputs']['lora_name'], recipe.TAOMATE_LORA)     # its own speed add-on, not DMD
+        self.assertEqual(g['31']['inputs']['model'], ['6', 0])
+        self.assertNotIn('30', g); self.assertNotIn('32', g)
+        self.assertEqual(g['10']['inputs']['model'], ['31', 0]); self.assertEqual(g['13']['inputs']['model'], ['31', 0])
         self.assertEqual((g['12']['inputs']['sampler_name'], g['13']['inputs']['scheduler'], g['13']['inputs']['steps']),
-                         ('dpmpp_sde_gpu', 'sgm_uniform', 6))
+                         ('res_multistep', 'simple', 20))
         self.assertEqual(g['20']['inputs']['audio'], ['3', 1])                    # the person's own audio stays
-        assets = recipe.profile_assets('base', 'restyle')
-        self.assertIn(recipe.FFP_LORA, assets); self.assertIn(recipe.TAOMATE_LORA, assets)
+        self.assertEqual(set(recipe.profile_assets('base', 'restyle')), {recipe.FFP_LORA})
+        fast = recipe.build_graph(**kw, mode='restyle-fast')         # the add-on author's fast settings
+        self.assertEqual(fast['30']['inputs']['lora_name'], recipe.TAOMATE_LORA)
+        self.assertEqual((fast['12']['inputs']['sampler_name'], fast['13']['inputs']['steps']), ('dpmpp_sde_gpu', 6))
+        self.assertIn(recipe.TAOMATE_LORA, recipe.profile_assets('base', 'restyle-fast'))
 
     def test_vfx_prompt_keeps_the_performance(self):
         from swap.restyle import vfx_prompt

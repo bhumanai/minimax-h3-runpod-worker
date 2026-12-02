@@ -550,7 +550,7 @@ def run(job):
     t = time.time(); a = analyse(frames, faces); timings['analyse_s'] = round(time.time() - t, 1)
     # keep_guide_face: the guide already shows the identity's own real face performance (a real-face paste), so its
     # mouth stays unblurred and the 'original person still visible' checks do not apply.
-    keep_face = bool(job.get('keep_guide_face')) or job.get('mode') == 'restyle'   # restyle: the guide IS the person
+    keep_face = bool(job.get('keep_guide_face')) or str(job.get('mode', '')).startswith('restyle')   # restyle: the guide IS the person
     if keep_face:
         a['performer'] = None
     plate, plate_info = None, {'used': False}
@@ -583,7 +583,7 @@ def run(job):
 
     tag = f"{job['case']}-{uuid.uuid4().hex[:6]}"
     ref_names = []
-    restyle = mode == 'restyle'
+    restyle = mode.startswith('restyle')
     blueprint = cv2.resize(cv2.imread(job['blueprint']), (W, H), interpolation=cv2.INTER_AREA) if restyle else None
     model_refs = [] if restyle else (ident['refs'][:md['max_refs']] if md['max_refs'] else ident['refs'])
     for k, p in enumerate(model_refs):   # likeness still scores all identity refs
@@ -719,7 +719,7 @@ def run(job):
         final_reasons += gates.judge_lipsync(lipsync, th)
     else:
         shutil.copy(joined, out / 'final.mp4'); final = str(out / 'final.mp4')
-        if mode == 'restyle':          # the person's own audio: report how well the redrawn mouth still matches it
+        if mode.startswith('restyle'):   # the person's own audio: report how well the redrawn mouth still matches it
             lipsync = syncnet(final)
             final_reasons += gates.judge_lipsync(lipsync, th)
     ff = read_frames(final, 0, 600, W, H)

@@ -65,14 +65,19 @@ PROFILE_ASSETS[TAOMATE_LORA] = ('https://huggingface.co/Kijai/MiniMax-H3_comfy/r
 MODES = {
     'body': {'lora': SWAP_LORA, 'scheduler': 'simple', 'max_refs': None, 'blur_skin': True},
     'head': {'lora': HEAD_SWAP_LORA, 'scheduler': 'beta', 'max_refs': 1, 'blur_skin': False},
-    'restyle': {'lora': FFP_LORA, 'scheduler': 'sgm_uniform', 'sampler': 'dpmpp_sde_gpu', 'steps': 6,
-                'turbo': [(TAOMATE_LORA, 1.0)], 'max_refs': 1, 'blur_skin': False},
+    # Full quality (the worker's own no-speed-add-on settings). The 3-step speed add-on doubled facial contrast and
+    # blew highlights versus the soft blueprint (run 13, 2026-12-02); Don: "remove the speed addon".
+    'restyle': {'lora': FFP_LORA, 'scheduler': 'simple', 'sampler': 'res_multistep', 'steps': 20,
+                'turbo': [], 'sigma_shift': False, 'max_refs': 1, 'blur_skin': False},
+    # The add-on author's fast VFX Edit settings, kept for comparison.
+    'restyle-fast': {'lora': FFP_LORA, 'scheduler': 'sgm_uniform', 'sampler': 'dpmpp_sde_gpu', 'steps': 6,
+                     'turbo': [(TAOMATE_LORA, 1.0)], 'max_refs': 1, 'blur_skin': False},
 }
 
 
 def profile_assets(profile: str, mode: str = 'body') -> dict:
     p = PROFILES[profile]
-    loras = MODES[mode].get('turbo') or p['loras']
+    loras = MODES[mode]['turbo'] if 'turbo' in MODES[mode] else p['loras']
     names = [p['unet']] + [n for n, _ in loras] + [MODES[mode]['lora']]
     return {n: PROFILE_ASSETS[n] for n in names if n in PROFILE_ASSETS}
 
@@ -135,11 +140,17 @@ def build_graph(*, prompt: str, refs: list[str], guide: str, speech: str | None,
         '18': {'class_type': 'SaveVideo', 'inputs': {'video': ['17', 0], 'filename_prefix': prefix, 'format': 'auto'}},
     }
     prev = ['6', 0]                        # profile add-ons first, then the swap add-on
-    for k, (name, strength) in enumerate(md.get('turbo') or prof['loras']):
+    for k, (name, strength) in enumerate(md['turbo'] if 'turbo' in md else prof['loras']):
         nid = str(30 + k) if k == 0 else str(34 + k)
         g[nid] = {'class_type': 'LoraLoaderModelOnly', 'inputs': {'model': prev, 'lora_name': name, 'strength_model': float(strength)}}
         prev = [nid, 0]
     g['31']['inputs']['model'] = prev
+    if md.get('sigma_shift', True) is False:
+        del g['32']
+        for node in g.values():
+            for key, val in node['inputs'].items():
+                if val == ['32', 0]:
+                    node['inputs'][key] = ['31', 0]
     for k, name in enumerate(refs):
         nid = str(40 + k)
         g[nid] = {'class_type': 'LoadImage', 'inputs': {'image': name}}
