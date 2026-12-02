@@ -226,6 +226,22 @@ class PodPlacementTest(unittest.TestCase):
         self.assertNotIn('NVIDIA B200', deployed)
         self.assertIn('no Blackwell GPU available', str(e.exception))   # so the bench waits for a GPU it can afford
 
+    def test_a_big_budget_still_never_buys_the_expensive_gpu(self):
+        deployed = []
+        def fake_gql(q, v=None):
+            if 'gpuTypes' in q:
+                return {'gpuTypes': [{'securePrice': 8.99 if v['id'] == 'NVIDIA B200' else 2.69}]}
+            deployed.append(v['input']['gpuTypeId'])
+            raise RuntimeError('There are no longer any instances available')
+        import tempfile, unittest.mock as um
+        with tempfile.TemporaryDirectory() as d, um.patch.object(pod_client, 'gql', fake_gql), \
+                um.patch.object(pod_client, 'startup_script', lambda: 'true'), \
+                um.patch.object(pod_client.pathlib.Path, 'read_text', lambda self: 'ssh-ed25519 AAAA test'):
+            with self.assertRaises(RuntimeError) as e:
+                pod_client.Pod(d).create('t', 2.5)
+        self.assertNotIn('NVIDIA B200', deployed)
+        self.assertIn('no Blackwell GPU available', str(e.exception))   # waits for a normal GPU instead
+
 
 
 

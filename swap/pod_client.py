@@ -12,6 +12,9 @@ SSH_KEY = pathlib.Path.home() / '.ssh/id_ed25519'
 # Datacenters whose pods never finished pulling our image (Romania, twice on 2026-11-30). A pod placed
 # there is terminated at once (seconds of billing) and a new one is requested.
 AVOID_LOCATIONS = {'RO'}
+# Hourly price ceiling. A $2.50 budget once let a $8.99/h B200 through when no RTX PRO 6000 was free; it spent
+# the whole budget pulling the image (2026-12-02). Pricier GPUs need an explicit max_rate.
+MAX_RATE = 3.0
 
 # Starts sshd, downloads the H3 weights (base image script), pins ComfyUI, fetches the pinned LoRAs, starts ComfyUI.
 STARTUP = r'''
@@ -97,7 +100,7 @@ class Pod:
     def rec(self):
         return json.loads((self.dir / 'pod.json').read_text())
 
-    def create(self, name: str, budget_usd: float):
+    def create(self, name: str, budget_usd: float, max_rate: float = MAX_RATE):
         if (self.dir / 'pod.json').exists() and not (self.dir / 'cleanup.json').exists():
             raise RuntimeError('a pod is already recorded here; delete it first')
         for f in ('pod.json', 'cleanup.json', 'connection.json', 'known_hosts'):
@@ -111,8 +114,9 @@ class Pod:
         d, errors = None, []
         for gpu in GPUS:
             price = gpu_price(gpu)
-            if price is not None and price * 0.25 > budget_usd:   # check before deploying: a deployed pod bills at once
-                errors.append(f'{gpu}: ${price}/h is too much for a ${budget_usd} budget')
+            if price is not None and (price * 0.25 > budget_usd or price > max_rate):   # checked before deploying
+                errors.append(f'{gpu}: ${price}/h is too much for a ${budget_usd} budget' if price * 0.25 > budget_usd
+                              else f'{gpu}: ${price}/h is above the ${max_rate}/h ceiling')
                 continue
             for _ in range(3):
                 try:
@@ -131,7 +135,7 @@ class Pod:
             if d:
                 break
         if not d:
-            if errors and all('too much for a' in e for e in errors):
+            if errors and all('too much for a' in e for e in errors):   # only a bigger budget would help
                 raise RuntimeError('budget too small for any Blackwell GPU: ' + ' | '.join(errors))
             raise RuntimeError('no Blackwell GPU available: ' + ' | '.join(errors))
         if float(d['costPerHr']) * 0.25 > budget_usd:      # the budget must cover at least 15 minutes (one short case)
