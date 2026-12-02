@@ -211,3 +211,23 @@ def official_prompt(*, video: str, start: float, seconds: float, look: str, keya
         except Exception as e:
             last = str(e)[:200]
     raise RuntimeError(f'could not write the restyle prompt: {last}')
+
+
+# ---------- real backgrounds from other people's talking-head videos ----------
+
+def empty_room(video: str, t: float, out_dir: pathlib.Path) -> dict:
+    """The room behind a real talking-head video, with the person (and any burned-in text) removed. Real phone footage
+    has the right camera height, lens and everyday light for a selfie background; staged interior photos do not
+    (Don, 2026-12-02). Only the area the person covered is filled in."""
+    out_dir = pathlib.Path(out_dir); out_dir.mkdir(parents=True, exist_ok=True)
+    src = frame_at(video, t, out_dir / 'source-frame.png')
+    prompt = ('Remove the person completely, and remove all on-screen text, captions and graphics. Show the empty room '
+              'exactly as this camera saw it: same camera position, height, angle, lens and framing, same lighting, same '
+              'furniture and objects in the same places. Fill only what the person and text were covering, naturally and '
+              'consistently with the rest of the room. Do not add people, text or new objects, and do not restyle, clean '
+              'up or brighten the room. It must still look like a frame from a real, unedited phone video.')
+    room = out_dir / 'empty-room.png'
+    meta = edit_image(src, prompt, room)
+    meta.update({'empty_room': str(room), 'source_frame': str(src), 'video': str(video), 't': t})
+    (out_dir / 'empty-room.json').write_text(json.dumps(meta, indent=2))
+    return meta
