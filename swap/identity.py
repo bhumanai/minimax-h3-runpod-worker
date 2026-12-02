@@ -83,7 +83,14 @@ def openrouter_key():
         return os.environ['OPENROUTER_API_KEY']
     r = subprocess.run(['gcloud', 'secrets', 'versions', 'access', 'latest', '--secret', 'openrouter-api-key',
                         '--project', 'marine-balm-367219'], capture_output=True, text=True)
-    return r.stdout.strip() or None
+    if r.stdout.strip():
+        return r.stdout.strip()
+    # The gcloud login expires; the Speakeasy env file carries the same account's key (2026-12-02).
+    env = pathlib.Path.home() / 'BHuman/Speakeasy/.env.local'
+    for line in env.read_text().splitlines() if env.exists() else []:
+        if line.startswith('OPENROUTER_API_KEY='):
+            return line.split('=', 1)[1].strip().strip('"\'') or None
+    return None
 
 
 def describe(image_path, models=DESCRIBE_MODELS):

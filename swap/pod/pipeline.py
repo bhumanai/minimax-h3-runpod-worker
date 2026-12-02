@@ -584,7 +584,12 @@ def run(job):
     tag = f"{job['case']}-{uuid.uuid4().hex[:6]}"
     ref_names = []
     restyle = mode.startswith('restyle')
+    video_ref = bool(md.get('video_ref'))   # official restyle: clip as a video reference, look from pictures
     blueprint = cv2.resize(cv2.imread(job['blueprint']), (W, H), interpolation=cv2.INTER_AREA) if restyle else None
+    look_names = []
+    if video_ref:                           # key art first, then any location/look pictures, as the official workflow
+        for k, pth in enumerate([job['blueprint']] + list(job.get('look_refs', []))):
+            name = f'{tag}-look{k}.png'; shutil.copy(pth, COMFY_IN / name); look_names.append(name)
     model_refs = [] if restyle else (ident['refs'][:md['max_refs']] if md['max_refs'] else ident['refs'])
     for k, p in enumerate(model_refs):   # likeness still scores all identity refs
         name = f'{tag}-ref{k}.png'; cv2.imwrite(str(COMFY_IN / name), cutout_ref(cv2.imread(p))); ref_names.append(name)
@@ -597,7 +602,7 @@ def run(job):
             prev = None
             continue
         clip = cleaned[item.start:item.end] + [cleaned[item.end - 1]] * item.padding
-        if restyle:   # first-frame propagate: frame 0 of each window carries the new look
+        if restyle and not video_ref:   # first-frame propagate: frame 0 of each window carries the new look
             first = blueprint if prev is None else prev[1][item.start - prev[0].start]
             clip = [first] + clip[1:]
             cv2.imwrite(str(COMFY_IN / f'{tag}-w{wi}-look.png'), first)
@@ -609,14 +614,16 @@ def run(job):
         else:
             sp = None; audio_src = str(out / f'w{wi}-orig.wav'); audio_slice(orig_wav, item.start / recipe.FPS, sec, audio_src)
         write_video(clip, str(COMFY_IN / guide_name), audio=audio_src, crf=12)
-        refs = [f'{tag}-w{wi}-look.png'] if restyle else list(ref_names)
+        refs = list(look_names) if video_ref else ([f'{tag}-w{wi}-look.png'] if restyle else list(ref_names))
         if not restyle and prev is not None and prev[0].shot == item.shot:
             pw, pframes = prev
             cont = f'{tag}-w{wi}-cont.png'
             cv2.imwrite(str(COMFY_IN / cont), pframes[item.start - pw.start])
             refs.append(cont)
         trigger = recipe.PROFILES[job.get('profile', 'base')]['trigger']
-        if restyle:
+        if video_ref:
+            prompt = job['prompt_text']
+        elif restyle:
             from swap.restyle import vfx_prompt
             prompt = vfx_prompt(job['look'])
         elif mode == 'head':

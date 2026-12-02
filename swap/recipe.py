@@ -57,6 +57,7 @@ PROFILE_ASSETS[HEAD_SWAP_LORA] = ('https://huggingface.co/Alissonerdx/Minimax-H3
 # or outfit. An image model edits the first frame (the blueprint); the first-frame-propagate VFX Edit add-on carries
 # that look through the clip. Settings are the ones that worked for the food swaps (2026-11-30).
 FFP_LORA = 'minimax_h3_vfx_edit_v1.0_r128_ffp.safetensors'
+OFFICIAL_TURBO_LORA = 'minimax_h3_ref2v_turbo_4step_v0.1_comfyui_bf16.safetensors'   # in the worker image already
 TAOMATE_LORA = 'minimax_h3_taomate_3step_lora_avg_rank_19_bf16.safetensors'
 PROFILE_ASSETS[FFP_LORA] = ('https://huggingface.co/Alissonerdx/Minimax-H3-ComfyUI/resolve/'
                             '5a2770de134c2f006790dddcb9ecaad3d88836f2/loras/' + FFP_LORA, 'loras')
@@ -72,13 +73,22 @@ MODES = {
     # The add-on author's fast VFX Edit settings, kept for comparison.
     'restyle-fast': {'lora': FFP_LORA, 'scheduler': 'sgm_uniform', 'sampler': 'dpmpp_sde_gpu', 'steps': 6,
                      'turbo': [(TAOMATE_LORA, 1.0)], 'max_refs': 1, 'blur_skin': False},
+    # The official ComfyUI "MiniMax H3 Video Restyling" workflow: no add-ons; the person's clip goes in as a native
+    # video reference with its audio (not Add Guide), key art and location pictures set the look, the sampler starts
+    # from the reference node's latent, BasicGuider, res_multistep/simple/20. The prompt follows its six-section format.
+    'restyle-ref': {'lora': None, 'scheduler': 'simple', 'sampler': 'res_multistep', 'steps': 20, 'turbo': [],
+                    'sigma_shift': False, 'video_ref': True, 'max_refs': 3, 'blur_skin': False},
+    # Same with the official lightx2v ref2v 4-step speed add-on (ships in the worker image).
+    'restyle-ref-fast': {'lora': None, 'scheduler': 'simple', 'sampler': 'res_multistep', 'steps': 4,
+                         'turbo': [(OFFICIAL_TURBO_LORA, 1.0)], 'sigma_shift': False, 'video_ref': True, 'max_refs': 3,
+                         'blur_skin': False},
 }
 
 
 def profile_assets(profile: str, mode: str = 'body') -> dict:
     p = PROFILES[profile]
     loras = MODES[mode]['turbo'] if 'turbo' in MODES[mode] else p['loras']
-    names = [p['unet']] + [n for n, _ in loras] + [MODES[mode]['lora']]
+    names = [p['unet']] + [n for n, _ in loras] + ([MODES[mode]['lora']] if MODES[mode]['lora'] else [])
     return {n: PROFILE_ASSETS[n] for n in names if n in PROFILE_ASSETS}
 
 
@@ -103,8 +113,9 @@ def build_graph(*, prompt: str, refs: list[str], guide: str, speech: str | None,
         raise ValueError('width and height must be multiples of 32')
     if length < 5 or length % 17 != 5:
         raise ValueError('length must be 17k + 5 frames')
-    for k in range(1, len(refs) + 1):
-        if f'<Picture {k}>' not in prompt:
+    video_ref = bool(MODES.get(mode, {}).get('video_ref'))
+    for k in range(1, len(refs) + 1):        # the official restyle prompt cites the look pictures without tags
+        if not video_ref and f'<Picture {k}>' not in prompt:
             raise ValueError(f'prompt must name <Picture {k}>')
     if speech and '<Audio 1>' not in prompt:
         raise ValueError('prompt must name <Audio 1> when new speech is given')
@@ -144,13 +155,26 @@ def build_graph(*, prompt: str, refs: list[str], guide: str, speech: str | None,
         nid = str(30 + k) if k == 0 else str(34 + k)
         g[nid] = {'class_type': 'LoraLoaderModelOnly', 'inputs': {'model': prev, 'lora_name': name, 'strength_model': float(strength)}}
         prev = [nid, 0]
-    g['31']['inputs']['model'] = prev
+    if md['lora']:
+        g['31']['inputs']['model'] = prev; top = ['31', 0]
+    else:
+        del g['31']; top = prev
     if md.get('sigma_shift', True) is False:
         del g['32']
-        for node in g.values():
-            for key, val in node['inputs'].items():
-                if val == ['32', 0]:
-                    node['inputs'][key] = ['31', 0]
+    else:
+        g['32']['inputs']['model'] = top; top = ['32', 0]
+    g['10']['inputs']['model'] = top; g['13']['inputs']['model'] = top
+    if video_ref:                          # official restyle: the clip is a reference, not a frame-aligned guide
+        del g['20'], g['33']
+        g['9']['inputs']['ref_videos.ref_video_0'] = ['3', 0]
+        g['9']['inputs']['ref_video_audios.ref_video_audio_0'] = ['3', 1]
+        g['10'] = {'class_type': 'BasicGuider', 'inputs': {'model': top, 'conditioning': ['9', 0]}}
+        g['14']['inputs']['latent_image'] = ['9', 1]
+        g['17']['inputs']['audio'] = ['3', 1]
+        for k, name in enumerate(refs):
+            g[str(40 + k)] = {'class_type': 'LoadImage', 'inputs': {'image': name}}
+            g['9']['inputs'][f'ref_images.ref_image_{k}'] = [str(40 + k), 0]
+        return g
     for k, name in enumerate(refs):
         nid = str(40 + k)
         g[nid] = {'class_type': 'LoadImage', 'inputs': {'image': name}}

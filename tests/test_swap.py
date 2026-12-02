@@ -263,6 +263,22 @@ class RestyleModeTest(unittest.TestCase):
         self.assertEqual((fast['12']['inputs']['sampler_name'], fast['13']['inputs']['steps']), ('dpmpp_sde_gpu', 6))
         self.assertIn(recipe.TAOMATE_LORA, recipe.profile_assets('base', 'restyle-fast'))
 
+    def test_official_restyle_feeds_the_clip_as_a_video_reference(self):
+        g = recipe.build_graph(prompt='subject_definitions: <Video 1> <Audio 1>', refs=['keyart.png', 'room.png'],
+                               guide='g.mp4', speech=None, width=704, height=1280, length=124, seed=1, mode='restyle-ref')
+        self.assertNotIn('20', g); self.assertNotIn('33', g); self.assertNotIn('31', g); self.assertNotIn('32', g)
+        self.assertEqual(g['9']['inputs']['ref_videos.ref_video_0'], ['3', 0])
+        self.assertEqual(g['9']['inputs']['ref_video_audios.ref_video_audio_0'], ['3', 1])
+        self.assertEqual(g['9']['inputs']['ref_images.ref_image_1'], ['41', 0])
+        self.assertEqual(g['10']['class_type'], 'BasicGuider'); self.assertEqual(g['10']['inputs']['model'], ['6', 0])
+        self.assertEqual(g['14']['inputs']['latent_image'], ['9', 1])
+        self.assertEqual((g['12']['inputs']['sampler_name'], g['13']['inputs']['steps']), ('res_multistep', 20))
+        fast = recipe.build_graph(prompt='x', refs=['k.png'], guide='g.mp4', speech=None, width=704, height=1280,
+                                  length=124, seed=1, mode='restyle-ref-fast')
+        self.assertEqual(fast['30']['inputs']['lora_name'], recipe.OFFICIAL_TURBO_LORA)
+        self.assertEqual((fast['10']['inputs']['model'], fast['13']['inputs']['steps']), (['30', 0], 4))
+        self.assertEqual(recipe.profile_assets('base', 'restyle-ref'), {})
+
     def test_vfx_prompt_keeps_the_performance(self):
         from swap.restyle import vfx_prompt
         p = vfx_prompt('a bright apartment')

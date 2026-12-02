@@ -73,6 +73,13 @@ def bench(spec_path, out_dir, budget):
                                   out_dir=out / f"{c['case']}-look", look_refs=c.get('look_refs', []))
             c['blueprint'] = m['blueprint']
             print(f"{c['case']}: first frame restyled ({m['model']}, ${m.get('cost')})")
+        if c.get('look') and recipe.MODES.get(c.get('mode', ''), {}).get('video_ref') and not c.get('prompt_text'):
+            from . import restyle   # the official six-section prompt, written once per case and kept with the run
+            rec = restyle.official_prompt(video=c['source'], start=float(c.get('start', 0)),
+                                          seconds=float(c.get('duration', 5.0)), look=c['look'], keyart=c['blueprint'],
+                                          location=(c.get('look_refs') or [None])[0], out_dir=out / f"{c['case']}-look")
+            c['prompt_text'] = rec['prompt']
+            print(f"{c['case']}: official restyle prompt written ({rec['model']})")
         if c.get('voice'):               # voice first: the person's real recording leads, the carrier is cut to fit it
             from . import rhythm
             r = rhythm.fit_video_to_voice(carrier=c['source'], voice=c['voice'], out_dir=out / f"{c['case']}-voice",
@@ -195,6 +202,11 @@ def run_case(pod, c, packs, packs_dir, uploaded, rec, out):
     if c.get('blueprint'):
         bp = f'{jobdir}/blueprint.png'; pod.put(c['blueprint'], bp)
         job['blueprint'], job['look'] = bp, c['look']
+        job['look_refs'] = []
+        for k, pth in enumerate(c.get('look_refs', [])):
+            dst = f'{jobdir}/look{k}{pathlib.Path(pth).suffix}'; pod.put(pth, dst); job['look_refs'].append(dst)
+        if c.get('prompt_text'):
+            job['prompt_text'] = c['prompt_text']
     if c.get('duration'):
         job['duration'] = c['duration']
     if c.get('speech'):
